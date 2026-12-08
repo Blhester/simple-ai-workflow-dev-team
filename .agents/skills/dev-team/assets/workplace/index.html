@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Dev team workplace</title>
+  <link rel="stylesheet" href="workplace.css">
+  <script src="workplace.js" defer></script>
+</head>
+<body>
+  <main class="office" aria-labelledby="project-name">
+    <header class="office-heading">
+      <div class="heading-copy">
+        <p class="eyebrow">Local dev team workplace</p>
+        <h1 id="project-name">Dev team</h1>
+        <p id="run-title" class="run-title">Waiting for a run</p>
+      </div>
+      <div id="run-picker" class="run-picker" hidden>
+        <label for="run-select">Run</label>
+        <select id="run-select"></select>
+      </div>
+    </header>
+    <div class="office-notice">
+      <span id="connection" class="connection" role="status" aria-live="polite">Connecting to the local workplace…</span>
+      <span id="empty-state" hidden>No runs yet. Desks wake when workers report activity.</span>
+    </div>
+    <div id="office-workers" class="office-floor" role="list" aria-label="Team desks"></div>
+    <noscript><p class="noscript">Enable JavaScript to see local worker reports.</p></noscript>
+  </main>
+</body>
+</html>

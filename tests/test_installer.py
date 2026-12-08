@@ -45,7 +45,7 @@ class InstallerTests(unittest.TestCase):
     def test_fresh_install_and_idempotent_reinstall(self):
         result = self.run_install()
         self.assertEqual(result["roles"], 7)
-        self.assertEqual(result["changed_files"], 11)
+        self.assertEqual(result["changed_files"], len(installer.source_files(self.source)[0]) + 1)
         metadata_path = self.home / ".agents/skills/dev-team/installation.json"
         metadata = json.loads(metadata_path.read_text())
         self.assertEqual(metadata["source_root"], str(self.source.resolve()))
@@ -80,6 +80,31 @@ class InstallerTests(unittest.TestCase):
         before = self.managed_snapshot()
         (self.source / ".codex/agents/dev-team-qa.toml").write_text("invalid = [")
         with self.assertRaises(ValueError):
+            self.run_install()
+        self.assertEqual(before, self.managed_snapshot())
+
+    def test_runtime_caches_are_excluded_and_workplace_is_installed(self):
+        cache = self.source / ".agents/skills/dev-team/scripts/__pycache__"
+        cache.mkdir(parents=True, exist_ok=True)
+        (cache / "workplace.cpython-311.pyc").write_bytes(b"local cache")
+        self.run_install()
+        destination = self.home / ".agents/skills/dev-team"
+        self.assertTrue((destination / "scripts/workplace.py").is_file())
+        self.assertTrue((destination / "assets/workplace/index.html").is_file())
+        self.assertFalse((destination / "scripts/__pycache__").exists())
+        result = subprocess.run(
+            [sys.executable, str(destination / "scripts/workplace.py"), "--project", str(self.source), "state"],
+            cwd=self.base, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(json.loads(result.stdout)["workers"]), 7)
+        self.assertEqual(self.run_install()["changed_files"], 0)
+
+    def test_missing_workplace_asset_changes_no_installed_files(self):
+        self.run_install()
+        before = self.managed_snapshot()
+        (self.source / ".agents/skills/dev-team/assets/workplace/workplace.js").unlink()
+        with self.assertRaisesRegex(ValueError, "Workplace component is missing"):
             self.run_install()
         self.assertEqual(before, self.managed_snapshot())
 

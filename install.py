@@ -104,6 +104,10 @@ def source_files(source_root):
         raise ValueError(f"Skill references missing roles: {sorted(referenced - names)}")
     if not (skill / "references" / "evaluations.md").is_file():
         raise ValueError("Evaluation procedure is missing")
+    for required in ("scripts/workplace.py", "references/workplace.md", "assets/workplace/index.html",
+                     "assets/workplace/workplace.css", "assets/workplace/workplace.js"):
+        if not (skill / required).is_file():
+            raise ValueError(f"Workplace component is missing: {required}")
     cases = json.loads((skill / "assets" / "evaluation-cases.json").read_text(encoding="utf-8"))["cases"]
     identifiers = [case["id"] for case in cases]
     if not cases or len(identifiers) != len(set(identifiers)):
@@ -112,6 +116,8 @@ def source_files(source_root):
         if not case["id"] or case["role"] not in names or not case["input"] or not case["required_outcomes"]:
             raise ValueError(f"Invalid evaluation case: {case}")
     for path in sorted(skill.rglob("*")):
+        if "__pycache__" in path.relative_to(skill).parts or path.suffix in {".pyc", ".pyo"}:
+            continue
         if path.is_symlink():
             raise ValueError(f"Source skill contains a symbolic link: {path}")
         if path.is_file() and path.relative_to(skill) != Path("installation.json"):

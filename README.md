@@ -29,6 +29,26 @@ python3 install.py --home "/path/to/test home" --codex-home "/path/to/test codex
 
 Start a fresh Codex chat in your application project and invoke `$dev-team`.
 
+## Live workplace
+
+The team includes a local 2D office showing reported activity from all seven roles. Working agents have lit monitors, gentle typing, and a speech bubble describing their current work. Inactive agents have dark monitors, no bubbles, and Zz. Stale and disconnected activity is labeled and displayed inactive.
+
+The workflow creates a task run and supplies reporting identities to agents. Each role reports actual starts, progress and stops. The coordinator shares the local viewer URL and closes assignments when agents return or wait for your input. Reports expire after 120 seconds without a fresh real observation. The page checks for updates around once per second. This shows reported work, rather than agent internals.
+
+To open a viewer yourself, use the installed script from your application's directory. On Windows with the default installation location, run the following in PowerShell.
+
+```powershell
+python "$env:USERPROFILE/.agents/skills/dev-team/scripts/workplace.py" --project . serve --open
+```
+
+On macOS or Linux, run the following.
+
+```sh
+python3 "$HOME/.agents/skills/dev-team/scripts/workplace.py" --project . serve --open
+```
+
+The server binds to loopback and prints its URL. Keep the command running while viewing. It serves bundled assets with no external service or browser dependencies. The activity database lives in your project's `.dev-team/` directory, which should be locally ignored by Git. Different projects and task runs have separate activity. Multiple simultaneous workers sharing a role get their own desks. See the installed skill's `references/workplace.md` for reporting commands and lifecycle semantics.
+
 ## Updating and moving devices
 
 Pull validated team changes into the checkout and rerun the installer. Reinstallation verifies files and backs up changed destinations. Identical installations produce no new backup. Existing files at managed team destinations are replaced after backup. The installation record tracks owned files. Files retired from the source are backed up and removed when their installed contents still match the previous inventory. Locally modified retired files are preserved and reported. Other agents and skills are preserved.
@@ -50,3 +70,11 @@ python3 -m unittest discover -s tests -v
 ```
 
 The equipment pilot uses `node --test pilot/equipment-slug.test.cjs`.
+
+The viewer's DOM-contract regressions use Node's built-in test runner and execute the actual browser script with isolated reporting fixtures.
+
+```sh
+node --test tests/workplace-ui.test.cjs
+```
+
+Browser appearance and motion behavior were additionally verified in Firefox on Windows, including 320px and 1000px widths, disconnected and expired activity, and reduced motion.
