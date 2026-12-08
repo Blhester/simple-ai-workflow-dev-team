@@ -1,5 +1,21 @@
 # Current project decisions
 
+## D7 — Model-priced API-equivalent dollar estimates
+
+Current. Source is the task008 dollar-display request and subscription answer. This supersedes D6's earlier pricing exclusion only for this requested feature; token attribution and unknown-coverage rules still apply. Dollars are Standard API-equivalent USD estimates from reported per-response model/context and disjoint ordinary input, cached reads, cache-write lifetimes and output. They are not actual subscription charges. Use current official Standard rates with provenance and a bounded daily refresh; retain a validated stale fallback explicitly and pin a full rate snapshot per run. Missing model/rates/category evidence stays unpriced; keep a defensible priced subtotal distinct from the remainder. Display primary task dollars and negative-dollar estimates beneath actual agents, and supply the same qualified figures to review roles. No budget or automatic spending stop is authorized by this addition.
+
+## L4 — Activity subjects are not usage provenance
+
+Current process lesson from task007's third grouped handback. The caller executing an activity relay can differ from its reported worker. Auto-bind usage only on the actual worker's start; progress/idle relays must never attach caller usage. Explicit opt-outs mark ambiguous run starts or relayed starts unknown while retaining prior verified sources; later binding requires verified subject identity. Verify caller/subject separation through normal CLI and persisted state, including duplicates and rejected reports.
+
+## L3 — Preserve attribution through adapter transitions
+
+Current process lesson from the two grouped token handbacks in task007. Adapter replacement must preserve ownership isolation as well as arithmetic. Validate exact thread/turn before any counters, family, baseline, completion, reasons, model or identity mutation. Exercise owned and unrelated/inherited records across provisional/completed states using persisted snapshots, then verify bounded owned reconciliation. Separate tests for filtering and family replacement do not establish their combined behavior.
+
+## D6 — Observed task token usage with coverage
+
+Current. Source is the token-tracker customer request and TOK-01–07 in `tasks/007-task-token-tracking/task.md`. Attribute actual Codex usage only to registered task thread/turn ownership, with structured response identity deduplication and a separate conservative legacy adapter. Do not count inherited parent records or add cached/reasoning subsets twice. Keep unknown breakdowns null, known subtotals available, and pending/partial/unavailable coverage explicit. A mixed-task coordinator turn remains unbound rather than being guessed. Retain numeric usage/attribution metadata, not prompts. Review packets join usage and models with verified progress/checkpoint/handback evidence. Only an attributable positive delta plus recorded no-progress evidence recommends review; consumption alone establishes neither waste nor a spending stop. No prices or numeric budgets were requested.
+
 ## L2 — Verify updates with already-running services
 
 Current process lesson from `tasks/006-linux-timing-upgrade/task.md`. Exercise updated launchers against already-running registered services, including retained state and mixed backend/assets versions. A successful fresh-server or manual-restart test does not establish the live upgrade path. Verify loaded implementation identity and ownership cleanup across replacement. The prior rollout instructions required manual restart, so the observed compatibility report does not by itself establish a violated acceptance criterion or an accuracy handback.

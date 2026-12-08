@@ -11,6 +11,8 @@ python WORKPLACE_SCRIPT --project . run-start --title "Add equipment slot valida
 python WORKPLACE_SCRIPT --project . serve --run RUN_ID
 ```
 
+`run-start` attempts to bind the executing coordinator's actual Codex turn for token tracking. Add `--no-usage-bind` if that turn spans tasks. A whole thread/turn has a single task owner; uncertain usage remains unknown. See [token usage and dollar estimates](token-usage.md) for registration and reconciliation.
+
 Opening is automatic when the user invokes `$dev-team`, unless they explicitly opt out. In the Codex app, discover the available `open_in_codex` tool and call it with `target: {type: "browser", url: PRINTED_URL}` and `placement: "right"` after launching the server. Treat a queued result as success because the app opens it when the chat is shown. If panel opening fails or the tool is unavailable, rerun the same serve command with `--open` for the browser fallback. In a known terminal session, use `serve --run RUN_ID --open` directly.
 
 Keep a newly started server command in a background command session managed by the client. It prints a run-specific loopback URL. A healthy existing viewer for the same project and loaded backend revision is reused and the launcher exits immediately. Launchers are serialized through the project store. Stale or incompatible registrations are replaced after a health check, and a new server is published only after readiness succeeds. Run-specific URLs ensure opening a new task shows that task, rather than a previously pinned run. Browser window/tab reuse follows the default browser's handling of the URL. An existing viewer also retains its run picker for switching tasks.
@@ -22,6 +24,8 @@ Show the printed URL as a fallback and record the server session when one is cre
 For each dispatch the coordinator supplies the script path, project, run ID, worker ID, and a new assignment ID. Use an agent handle as worker ID, or another stable identifier unique to that agent within the run. Give concurrent agents distinct worker IDs even when their role is the same. Reuse a worker ID for a later assignment only with a new assignment ID. Resume after waiting with a new assignment as well.
 
 The role reports its own start when it actually begins, meaningful progress during its work, and idle before returning, waiting for customer input, or stopping after a failure.
+
+An accepted actual worker `start` attempts to bind its executing session. When the coordinator relays a start for another worker, use `start --no-usage-bind`, then bind only independently verified subject identities with `usage-bind`. The report's `--worker` names the subject, not the caller's usage identity. Progress and idle never bind the caller. An opt-out preserves prior verified bindings and exposes the unverified contribution as unknown.
 
 ```sh
 python WORKPLACE_SCRIPT --project . start --run RUN_ID --worker WORKER_ID --assignment ASSIGNMENT_ID --role dev-team-implementer --message "Implementing case-insensitive slot checks"
@@ -69,6 +73,14 @@ Detectably incomplete or inconsistent reporting history, such as a missing start
 
 After updating the installed skill, launch its updated helper and open the printed URL to load timing support. It automatically replaces an incompatible registered backend; see the upgrade procedure below. The frontend still accepts a schema-1 server that omits timing fields: activity continues, but missing counters display `Unavailable` with a restart notice. Updating or replacing a server cannot recover missing reporting history.
 
+## Task consumption
+
+Above the timing and token counters, the selected task displays a **Standard API-equivalent USD estimate**. Actual worker desks show negative-dollar estimates; the minus sign indicates spend and each amount uses that worker's own attributed responses. The display explicitly distinguishes these estimates from subscription charges. Small positive amounts remain visible. Tokens remain secondary, with input/output/cached-input breakdown, coverage, last-sync time and review-needed evidence. Cached input is reused context already included in input, and reasoning is already in output.
+
+The managed background collector reads registered Codex usage independently of activity reports and viewer requests. Worker idle and `run-end` do not settle delayed final turn records; run `usage-sync --run RUN_ID` again as needed and retain pending or partial labels. API reads do not import source data. Disconnected or invalid updates retain last-confirmed consumption values with a stale notice. Dollar coverage may remain partial even when tokens are complete because model, context, cache-write metadata or rates are unresolved.
+
+The [token usage procedure](token-usage.md) covers supported structured and legacy records, safe binding, persistence, price formulas and provenance, immutable per-run quotes, `usage-checkpoint` and `usage --review-packet`. Send the packet together with verified results, blockers and grouped handbacks to the Evaluation Engineer and Process Reviewer. Positive attributable growth with documented no-progress evidence signals review; the runtime does not contact reviewers, stop work or revise roles automatically.
+
 ### State output
 
 The existing `state --run RUN_ID` command and `/api/state?run=RUN_ID` response include these additive fields for the selected run:
@@ -81,6 +93,8 @@ The existing `state --run RUN_ID` command and `/api/state?run=RUN_ID` response i
 
 Numeric counters retain fractional precision in state output. `runs[]` remains picker metadata containing IDs, titles and statuses; timing belongs to the selected `run` and its `workers`. With no run, `run` is null and feature totals are hidden. Consumers should distinguish null or absent timing from a known zero.
 
+The same selected-run response adds top-level `token_usage` and `cost_usage` (null when there is no selected run), while retaining state schema version 1. `token_usage` contains status, nullable totals, contributors, source/model evidence, last sync, reasons and review/checkpoint evidence. `cost_usage` contains `currency: "USD"`, `basis: "standard-api-equivalent"`, status, nullable `priced_subtotal_usd` decimal text, coverage counts, reasons, individual worker estimates and source-dated quote provenance. These fields read persisted data. `usage --run RUN_ID` reads tokens; `usage --run RUN_ID --review-packet` also includes costs and compact `cost_usage.rate_evidence` groups sufficient to recompute known category subtotals. Dashboard state omits those larger groups.
+
 ## Updating and diagnosing an older viewer
 
 On Linux or macOS, pull the updated dev-team checkout and run `python3 install.py` there. For a downloaded checkout, replace it with the updated copy including hidden directories before installing. Then, from the actual application project, launch the newly installed helper. With the default personal home, the command is:
@@ -91,14 +105,18 @@ python3 "$HOME/.agents/skills/dev-team/scripts/workplace.py" --project . serve -
 
 Replace `RUN_ID` with the existing task run's ID. Omit `--run RUN_ID` when unknown and select the run in the viewer. Use the actual installed script path for a custom home. Updating the source checkout without reinstalling leaves the old helper in place, so it cannot perform the new compatibility check. On Windows, use the PowerShell helper command in the root README with the same `--run RUN_ID` option when known.
 
-The updated launcher reuses a viewer only when `/api/health` matches its expected service, project, registered instance and loaded backend revision. `backend_revision` is the SHA256 fingerprint of the workplace Python script captured when its module loads and retained by each server's health handler. Replacing the file on disk does not change an already-running server's identity. The state schema version remains 1; schema version alone does not establish backend compatibility.
+The updated launcher reuses a viewer only when `/api/health` matches its expected service, project, registered instance and loaded backend revision. `backend_revision` is the SHA256 fingerprint of the workplace helper, token module, pricing module and bundled pricing catalog captured when the workplace module loads and retained by each server's health handler. Replacing files on disk does not change an already-running server's identity. The state schema version remains 1; schema version alone does not establish backend compatibility.
 
 A registered server with a missing or different revision is replaced automatically on a new default port without terminating the old process or changing the project's activity database. Compatible same-code servers continue to be reused. No manual stop/restart is needed for automatic replacement: use the newly printed URL, or the URL opened by `--open`. Existing tabs keep their old address and are not automatically redirected. Keep a newly started server command running; you may stop the obsolete process separately. Registration ownership prevents a late exit of the old server from removing the new registration. If an explicitly requested `--port` is occupied, startup fails and preserves the prior registration; omit `--port` to let the operating system choose an available port.
 
+A managed collector checks registration ownership and stops importing after replacement; the obsolete HTTP viewer may still answer reads. Retain `<project>/.dev-team/workplace.sqlite3` for activity, timing and pinned catalogs, and `<CODEX_HOME>/dev-team/token-usage.sqlite3` for usage history. They are separate stores. An update does not reconstruct unsupported historical usage. Start a fresh Codex chat to load revised role instructions after reinstalling.
+
 To diagnose the URL actually open in your browser:
 
-1. Open its `/api/health`. A missing `backend_revision` identifies a server that predates this compatibility check. Compare a present revision with the SHA256 of the installed helper loaded by a fresh launcher, rather than assuming an on-disk update changed an existing process.
+1. Open its `/api/health`. A missing `backend_revision` identifies a server that predates this compatibility check. Compare a present revision with a fresh updated launcher's composite backend fingerprint, rather than assuming an on-disk update changed an existing process or hashing only the helper.
 2. Open `/api/state?run=RUN_ID` for an existing run. Verify `run.elapsed_seconds`, `run.agent_work_seconds` and each worker's `work_seconds` are present. Present zero values are valid; present null work values mean detectably incomplete history. Absent fields indicate that this response does not provide timing.
 3. If still viewing the old address, run the updated installed helper and open its printed URL. Retain the project database to preserve activity and completed totals.
+
+4. For consumption support, also check top-level `token_usage` and `cost_usage`. Absent fields indicate an older response. Present partial, pending or unavailable status describes evidence coverage; it is not fixed by assuming zero or by reinstalling alone. Inspect the reasons and the token procedure's source/binding checks, then run `usage-sync` using the same configured Codex home.
 
 Local reproduction confirmed that a healthy pre-timing backend could be reused after an update and omit all three timing fields. Replacement with the updated backend was independently verified with persisted completed timings. The exact reported Linux installation and literal `undefined` rendering have not been verified; those symptoms alone do not establish the machine's cause.

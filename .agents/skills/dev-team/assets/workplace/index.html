@@ -21,12 +21,41 @@
         <select id="run-select"></select>
       </div>
     </header>
+    <section id="run-cost" class="run-cost" aria-label="Task dollar estimate" hidden>
+      <p class="cost-label">Task · Standard API-equivalent USD <strong>ESTIMATE</strong></p>
+      <p id="cost-total" class="cost-total">Unavailable</p>
+      <p id="cost-coverage" class="cost-note"></p>
+      <p class="cost-note">An estimate using published Standard API rates; this is not your subscription charge.</p>
+      <p id="cost-note" class="cost-note"></p>
+      <p id="cost-source" class="cost-note"></p>
+      <details id="cost-details" class="cost-details">
+        <summary>Pricing details</summary>
+        <p id="cost-reasons" class="cost-note"></p>
+        <p id="cost-provenance" class="cost-note"></p>
+      </details>
+    </section>
     <section id="run-timing" class="run-timing" aria-label="Feature timing" hidden>
       <dl class="timing-totals">
         <div><dt>Elapsed time</dt><dd id="elapsed-time">Unavailable</dd></div>
         <div><dt>Combined agent time</dt><dd id="combined-agent-time">Unavailable</dd></div>
       </dl>
       <p id="timing-note" class="timing-note"></p>
+    </section>
+    <section id="run-tokens" class="run-tokens" aria-label="Task token usage" hidden>
+      <dl class="token-totals">
+        <div><dt>Observed tokens</dt><dd id="token-total">Unavailable</dd></div>
+        <div><dt>Input</dt><dd id="token-input">Unavailable</dd></div>
+        <div><dt>Output</dt><dd id="token-output">Unavailable</dd></div>
+        <div><dt>Cached input <span class="token-subset">(included in input)</span></dt><dd id="token-cached">Unavailable</dd></div>
+      </dl>
+      <p id="token-coverage" class="token-note"></p>
+      <p id="token-note" class="token-note"></p>
+      <p id="cached-explanation" class="token-note">Cached input is reused context, already included in input tokens. It is not extra input.</p>
+      <p class="token-note">Last sync: <time id="token-last-sync">Unavailable</time></p>
+      <div id="token-review" class="token-review" hidden>
+        <strong>Review recommended</strong>
+        <p id="token-review-detail" class="token-note"></p>
+      </div>
     </section>
     <div class="office-notice">
       <span id="connection" class="connection" role="status" aria-live="polite">Connecting to the local workplace…</span>

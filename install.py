@@ -104,7 +104,8 @@ def source_files(source_root):
         raise ValueError(f"Skill references missing roles: {sorted(referenced - names)}")
     if not (skill / "references" / "evaluations.md").is_file():
         raise ValueError("Evaluation procedure is missing")
-    for required in ("scripts/workplace.py", "references/workplace.md", "assets/workplace/index.html",
+    for required in ("scripts/workplace.py", "scripts/token_usage.py", "scripts/model_pricing.py", "assets/model-pricing.json",
+                     "references/workplace.md", "assets/workplace/index.html",
                      "assets/workplace/workplace.css", "assets/workplace/workplace.js"):
         if not (skill / required).is_file():
             raise ValueError(f"Workplace component is missing: {required}")

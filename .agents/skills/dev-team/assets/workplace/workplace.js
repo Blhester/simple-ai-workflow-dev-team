@@ -22,6 +22,24 @@
   const elapsedTime = document.getElementById('elapsed-time');
   const combinedTime = document.getElementById('combined-agent-time');
   const timingNote = document.getElementById('timing-note');
+  const runCost = document.getElementById('run-cost');
+  const costTotal = document.getElementById('cost-total');
+  const costCoverage = document.getElementById('cost-coverage');
+  const costNote = document.getElementById('cost-note');
+  const costSource = document.getElementById('cost-source');
+  const costDetails = document.getElementById('cost-details');
+  const costReasons = document.getElementById('cost-reasons');
+  const costProvenance = document.getElementById('cost-provenance');
+  const runTokens = document.getElementById('run-tokens');
+  const tokenTotal = document.getElementById('token-total');
+  const tokenInput = document.getElementById('token-input');
+  const tokenOutput = document.getElementById('token-output');
+  const tokenCached = document.getElementById('token-cached');
+  const tokenCoverage = document.getElementById('token-coverage');
+  const tokenNote = document.getElementById('token-note');
+  const tokenLastSync = document.getElementById('token-last-sync');
+  const tokenReview = document.getElementById('token-review');
+  const tokenReviewDetail = document.getElementById('token-review-detail');
   const connection = document.getElementById('connection');
   const emptyState = document.getElementById('empty-state');
   const stations = new Map();
@@ -30,6 +48,10 @@
   });
   let selectedRun = new URLSearchParams(window.location.search).get('run');
   let snapshot = null;
+  let tokenSnapshot = null;
+  let tokenInvalid = false;
+  let costSnapshot = null;
+  let costInvalid = false;
   let receivedAt = 0;
   let connected = false;
   let hasAttempted = false;
@@ -65,8 +87,10 @@
     const workTime = element('div', 'work-time');
     workTime.title = 'Reported active time across this worker’s assignments in the selected feature.';
     const reported = element('div', 'report-time');
-    station.append(bubbleSpace, actor, role, name, status, workTime, reported);
-    return { station, bubble, copy, role, name, status, workTime, reported, reportedValue: undefined };
+    const tokens = element('div', 'worker-tokens');
+    const cost = element('div', 'worker-cost');
+    station.append(bubbleSpace, actor, role, name, cost, status, workTime, tokens, reported);
+    return { station, bubble, copy, role, name, status, workTime, tokens, cost, reported, reportedValue: undefined };
   }
 
   function fallback(role) {
@@ -98,7 +122,9 @@
   }
 
   function render() {
+    renderCost();
     renderTiming();
+    renderTokens();
     const elapsed = Math.max(0, performance.now() - receivedAt);
     const workers = workersToDisplay();
     const present = new Set();
@@ -140,6 +166,8 @@
       }
       reportedTimestamp(view, worker.updated_at);
       view.workTime.textContent = 'Agent time: ' + formatDuration(worker.work_seconds);
+      renderWorkerTokens(view.tokens, worker.worker_id);
+      renderWorkerCost(view.cost, worker.worker_id);
     });
     for (const [key, view] of stations) {
       if (!present.has(key)) { view.station.remove(); stations.delete(key); }
@@ -189,6 +217,261 @@
       note = 'Some timing is unavailable because reporting history is incomplete.';
     }
     timingNote.textContent = (!connected ? 'Last confirmed times · disconnected. ' : '') + note;
+  }
+
+  const tokenFields = ['input_tokens', 'output_tokens', 'cached_input_tokens', 'total_tokens'];
+  const tokenStatuses = ['complete', 'partial', 'pending', 'unavailable'];
+  function validCounter(value) { return Number.isSafeInteger(value) && value >= 0; }
+  function validTotals(totals) {
+    return totals === null || (totals && ['input_tokens', 'output_tokens', 'total_tokens'].every(field => validCounter(totals[field])) &&
+      (totals.cached_input_tokens === null || (validCounter(totals.cached_input_tokens) &&
+        totals.cached_input_tokens <= totals.input_tokens)) &&
+      Number.isSafeInteger(totals.input_tokens + totals.output_tokens) &&
+      totals.total_tokens === totals.input_tokens + totals.output_tokens);
+  }
+  function validReasons(reasons) {
+    return Array.isArray(reasons) && reasons.every(reason => typeof reason === 'string');
+  }
+
+  // Amounts and worker aggregates are authoritative server results. No rates or model
+  // selection live here, and dollar coverage never changes token/activity evidence.
+  function validMoney(value) {
+    return value === null || (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value) &&
+      Number.isFinite(Number(value)) && Number(value) >= 0);
+  }
+  function validCostEntry(entry) {
+    const coverage = entry && entry.coverage;
+    return entry && tokenStatuses.includes(entry.status) && validMoney(entry.priced_subtotal_usd) &&
+      (entry.status !== 'complete' || entry.priced_subtotal_usd !== null) &&
+      (entry.status !== 'unavailable' || entry.priced_subtotal_usd === null) && validReasons(entry.reasons) &&
+      coverage && ['observed_responses', 'priced_responses', 'priced_categories', 'total_categories']
+        .every(field => validCounter(coverage[field])) &&
+      (coverage.unresolved_sources === undefined || validCounter(coverage.unresolved_sources)) &&
+      coverage.priced_responses <= coverage.observed_responses && coverage.priced_categories <= coverage.total_categories;
+  }
+  function safePriceURL(value) {
+    if (typeof value !== 'string') return null;
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
+        ['developers.openai.com', 'openai.com', 'platform.openai.com'].includes(url.hostname) ? url.href : null;
+    } catch (error) { return null; }
+  }
+  function validateCosts(usage) {
+    if (usage === undefined) return null;
+    if (!validCostEntry(usage) || usage.currency !== 'USD' || usage.basis !== 'standard-api-equivalent' ||
+        !Array.isArray(usage.workers)) throw new Error('Invalid cost usage');
+    const ids = new Set();
+    for (const entry of usage.workers) {
+      if (!validCostEntry(entry) || typeof entry.worker_id !== 'string' || !entry.worker_id || ids.has(entry.worker_id)) {
+        throw new Error('Invalid worker cost');
+      }
+      ids.add(entry.worker_id);
+    }
+    const quote = usage.quote;
+    if (quote !== null && (!quote || !safePriceURL(quote.source_url) || !quote.fetched_at ||
+        !validTimestamp(quote.fetched_at) || !/^[a-f0-9]{64}$/i.test(quote.source_sha256) ||
+        typeof quote.stale !== 'boolean' ||
+        (quote.pinned_at !== undefined && !validTimestamp(quote.pinned_at)) ||
+        (quote.refresh_error !== undefined && quote.refresh_error !== null && typeof quote.refresh_error !== 'string'))) {
+      throw new Error('Invalid price provenance');
+    }
+    if (!quote && (usage.priced_subtotal_usd !== null || usage.workers.some(entry => entry.priced_subtotal_usd !== null))) {
+      throw new Error('Missing price provenance');
+    }
+    return usage;
+  }
+  function formatMoney(value) {
+    if (value === null || value === undefined) return 'Unavailable';
+    const numeric = Number(value);
+    // Retain the decimal text for tiny positives (including underflow), so an
+    // observed cost can never become a misleading displayed $0.00.
+    if (numeric >= 0.01 && numeric <= Number.MAX_SAFE_INTEGER) {
+      return '$' + numeric.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+    const [whole, fraction = ''] = value.split('.');
+    const decimal = fraction.replace(/0+$/, '');
+    return '$' + whole.replace(/^0+(?=\d)/, '').replace(/\B(?=(\d{3})+(?!\d))/g, ',') +
+      '.' + (decimal ? decimal.padEnd(2, '0') : '00');
+  }
+  function costCoverageLabel(entry) {
+    const coverage = entry.coverage;
+    return { complete: 'Complete', partial: 'Partial · priced subtotal', pending: 'Pending · priced subtotal',
+      unavailable: 'Unavailable' }[entry.status] + ' · ' + coverage.priced_responses + '/' +
+      coverage.observed_responses + ' responses with priced categories · ' + coverage.priced_categories + '/' +
+      coverage.total_categories + ' categories priced' +
+      (coverage.unresolved_sources ? ' · ' + coverage.unresolved_sources + ' additional ' +
+        (coverage.unresolved_sources === 1 ? 'source unavailable' : 'sources unavailable') : '');
+  }
+  function costIsStale() { return !connected || costInvalid || Boolean(costSnapshot && costSnapshot.quote && costSnapshot.quote.stale); }
+  function renderCost() {
+    const run = snapshot && snapshot.run;
+    const usage = costSnapshot;
+    runCost.hidden = !run;
+    runCost.dataset.state = costIsStale() ? 'stale' : 'current';
+    costTotal.textContent = formatMoney(usage && usage.priced_subtotal_usd);
+    costCoverage.textContent = run ? usage ? costCoverageLabel(usage) : 'Unavailable' : '';
+    costNote.textContent = '';
+    costSource.replaceChildren();
+    costReasons.textContent = usage ? usage.reasons.join(' · ') : '';
+    costDetails.hidden = !run || !usage || (!usage.reasons.length && !usage.quote);
+    costProvenance.replaceChildren();
+    if (!run) return;
+    const stale = costInvalid ? 'Last confirmed estimate · invalid cost update. ' :
+      !connected ? 'Last confirmed estimate · disconnected. ' : '';
+    costNote.textContent = stale + (!usage ?
+      'Dollar estimates are unavailable from this viewer. Restart the workplace viewer after updating.' :
+      usage.quote && usage.quote.stale ? 'Stale rates · using the last validated pricing snapshot.' :
+      usage.status === 'partial' ? 'Some usage or pricing is unavailable; see pricing details.' :
+      usage.status === 'pending' ? 'Waiting for more priced usage.' :
+      usage.status === 'unavailable' ? 'No confirmed dollar estimate is available.' : '');
+    if (!usage || !usage.quote) return;
+    const quote = usage.quote;
+    const link = element('a', '', 'Official pricing');
+    link.href = safePriceURL(quote.source_url);
+    link.rel = 'noopener noreferrer';
+    const time = element('time', '', timestampFormat.format(new Date(quote.fetched_at)));
+    time.dateTime = quote.fetched_at;
+    time.title = quote.fetched_at;
+    costProvenance.append(link, document.createTextNode(' · Fetched '), time);
+    const sourceLink = element('a', '', 'Official pricing');
+    sourceLink.href = link.href;
+    sourceLink.rel = link.rel;
+    const fetchedDate = element('time', '', new Date(quote.fetched_at).toLocaleDateString());
+    fetchedDate.dateTime = quote.fetched_at;
+    fetchedDate.title = quote.fetched_at;
+    costSource.append(sourceLink, document.createTextNode(' · Fetched '), fetchedDate);
+    if (quote.pinned_at) costProvenance.append(document.createTextNode(' · Pinned ' + quote.pinned_at));
+    costProvenance.append(document.createTextNode(' · Source SHA256 ' + quote.source_sha256));
+    if (quote.stale) costProvenance.append(document.createTextNode(' · Stale rates: using the last validated pricing snapshot.'));
+    if (quote.refresh_error) costProvenance.append(document.createTextNode(' · Refresh: ' + quote.refresh_error));
+  }
+  function renderWorkerCost(node, workerId) {
+    node.hidden = workerId === null;
+    node.textContent = '';
+    node.title = '';
+    if (workerId === null) return;
+    const entry = costSnapshot && costSnapshot.workers.find(value => value.worker_id === workerId);
+    const amount = entry && entry.priced_subtotal_usd;
+    node.textContent = amount !== null && amount !== undefined ? '-' + formatMoney(amount) + ' est.' +
+      (entry.status !== 'complete' ? ' · ' + entry.status + ' subtotal' : '') :
+      entry && entry.status === 'pending' ? 'Pending · estimate unavailable' : 'Unavailable';
+    if (costSnapshot && costIsStale()) node.textContent += ' · stale';
+    node.title = 'Standard API-equivalent USD estimate; minus sign indicates spend, not a subscription charge. ' +
+      (entry ? costCoverageLabel(entry) + (entry.reasons.length ? ' · ' + entry.reasons.join(' · ') : '') :
+        'No confirmed priced usage for this worker.');
+  }
+  function validTokenEntry(entry) {
+    return entry && tokenStatuses.includes(entry.status) && validTotals(entry.totals) &&
+      (entry.status !== 'complete' || entry.totals !== null) &&
+      validTimestamp(entry.last_sync_at) && validReasons(entry.reasons);
+  }
+  function validateTokens(usage) {
+    if (usage === undefined) return null; // Schema-1 viewers may predate token capture.
+    if (!validTokenEntry(usage) || !Array.isArray(usage.contributors) || !usage.review ||
+        !['none', 'insufficient-evidence', 'review-needed'].includes(usage.review.signal) ||
+        !(usage.review.tokens_since_checkpoint === null || validCounter(usage.review.tokens_since_checkpoint))) {
+      throw new Error('Invalid token usage');
+    }
+    const checkpoint = usage.review.checkpoint;
+    if (checkpoint !== null && (!checkpoint ||
+        !['progress', 'no-progress', 'blocked'].includes(checkpoint.outcome) ||
+        typeof checkpoint.evidence !== 'string' || !validCounter(checkpoint.handbacks))) {
+      throw new Error('Invalid token review');
+    }
+    for (const value of [usage.review.observed_tokens_triggering_review, checkpoint && checkpoint.tokens_since_previous]) {
+      if (value !== undefined && value !== null && !validCounter(value)) throw new Error('Invalid token review delta');
+    }
+    const identities = new Map();
+    const contributors = [];
+    for (const entry of usage.contributors) {
+      if (!validTokenEntry(entry) || !(entry.worker_id === null || typeof entry.worker_id === 'string') ||
+          !(entry.thread_id === null || typeof entry.thread_id === 'string') ||
+          !(entry.turn_id === null || typeof entry.turn_id === 'string') ||
+          !(entry.adapter === null || typeof entry.adapter === 'string')) throw new Error('Invalid token contributor');
+      // A bound turn is one contribution even if the API repeats it. Never merge by role.
+      const key = entry.thread_id && entry.turn_id ? JSON.stringify([entry.thread_id, entry.turn_id]) : null;
+      if (key && identities.has(key)) {
+        const previous = identities.get(key);
+        if (previous.worker_id !== entry.worker_id || previous.status !== entry.status ||
+            JSON.stringify(previous.totals) !== JSON.stringify(entry.totals)) throw new Error('Conflicting token contributor');
+        continue;
+      }
+      if (key) identities.set(key, entry);
+      contributors.push(entry);
+    }
+    // Check desk aggregation before accepting a new snapshot; overflow is unknown, never a rounded count.
+    for (const id of new Set(contributors.map(entry => entry.worker_id))) {
+      workerTokenTotals(contributors.filter(entry => entry.worker_id === id));
+    }
+    return { ...usage, contributors };
+  }
+  function workerTokenTotals(entries) {
+    const known = entries.filter(entry => entry.totals !== null);
+    const totals = Object.fromEntries(tokenFields.map(field => [field,
+      field === 'cached_input_tokens' && known.some(entry => entry.totals[field] === null) ? null :
+        known.reduce((sum, entry) => sum + entry.totals[field], 0)]));
+    if (!validTotals(totals)) throw new Error('Invalid aggregated tokens');
+    return known.length ? totals : null;
+  }
+  function formatTokens(value) { return value === null || value === undefined ? 'Unavailable' : value.toLocaleString(); }
+  function coverageLabel(status) {
+    return { complete: 'Complete', partial: 'Partial · observed subtotal', pending: 'Pending', unavailable: 'Unavailable' }[status];
+  }
+  function renderTokens() {
+    const run = snapshot && snapshot.run;
+    const usage = tokenSnapshot;
+    const stale = !connected || tokenInvalid;
+    runTokens.hidden = !run;
+    runTokens.dataset.state = stale ? 'stale' : 'current';
+    const totals = usage && usage.totals;
+    tokenTotal.textContent = formatTokens(totals && totals.total_tokens);
+    tokenInput.textContent = formatTokens(totals && totals.input_tokens);
+    tokenOutput.textContent = formatTokens(totals && totals.output_tokens);
+    tokenCached.textContent = formatTokens(totals && totals.cached_input_tokens);
+    tokenReview.hidden = !run || !usage || usage.review.signal !== 'review-needed';
+    tokenReviewDetail.textContent = '';
+    tokenLastSync.textContent = usage && usage.last_sync_at ? timestampFormat.format(new Date(usage.last_sync_at)) : 'Unavailable';
+    tokenLastSync.dateTime = usage && usage.last_sync_at || '';
+    tokenLastSync.title = usage && usage.last_sync_at || '';
+    tokenCoverage.textContent = '';
+    tokenNote.textContent = '';
+    if (!run) return;
+    const staleNote = tokenInvalid ? 'Last confirmed tokens · invalid token update. ' :
+      !connected ? 'Last confirmed tokens · disconnected. ' : '';
+    if (!usage) {
+      tokenCoverage.textContent = 'Unavailable';
+      tokenNote.textContent = staleNote + (tokenInvalid ? 'Token evidence could not be read.' :
+        'Token usage is unavailable from this viewer. Restart the workplace viewer after updating.');
+      return;
+    }
+    const known = usage.contributors.filter(entry => entry.totals !== null).length;
+    tokenCoverage.textContent = coverageLabel(usage.status) + ' · ' + known + '/' + usage.contributors.length +
+      ' contributor turns observed';
+    tokenNote.textContent = staleNote + (usage.reasons.length ? usage.reasons.join(' · ') :
+      'Observed usage for this task, including its coordinator. Cached input is included in input.');
+    if (!tokenReview.hidden) {
+      const review = usage.review;
+      const checkpoint = review.checkpoint;
+      const triggeringTokens = review.observed_tokens_triggering_review ?? (checkpoint && checkpoint.tokens_since_previous);
+      tokenReviewDetail.textContent = 'Observed tokens triggering review: ' + formatTokens(triggeringTokens) +
+        ' · Coverage: ' + coverageLabel(usage.status) +
+        (checkpoint ? '\nOutcome: ' + checkpoint.outcome + ' · Handbacks: ' + checkpoint.handbacks +
+          '\nEvidence: ' + checkpoint.evidence : '\nCheckpoint evidence unavailable.');
+    }
+  }
+  function renderWorkerTokens(node, workerId) {
+    node.hidden = workerId === null;
+    if (workerId === null) { node.textContent = ''; return; }
+    const entries = tokenSnapshot ? tokenSnapshot.contributors.filter(entry => entry.worker_id === workerId) : [];
+    const totals = workerTokenTotals(entries);
+    const complete = entries.length && entries.every(entry => entry.status === 'complete');
+    const status = complete ? 'complete' : totals ? 'partial' :
+      entries.some(entry => entry.status === 'pending') ? 'pending' : 'unavailable';
+    node.textContent = 'Tokens: ' + (totals ? formatTokens(totals.total_tokens) : coverageLabel(status)) +
+      (totals && !complete ? ' · partial' : '') + ((!connected || tokenInvalid) && tokenSnapshot ? ' · stale' : '');
+    node.title = totals ? 'Input: ' + formatTokens(totals.input_tokens) + ' · Output: ' + formatTokens(totals.output_tokens) +
+      ' · Cached input (included): ' + formatTokens(totals.cached_input_tokens) : 'No confirmed token total for this worker.';
   }
 
   function validate(data) {
@@ -261,6 +544,19 @@
       if (version !== generation) return;
       if (selectedRun !== null && (!data.run || data.run.id !== selectedRun)) throw new Error('Run selection mismatch');
       if (selectedRun === null && data.run) selectedRun = data.run.id;
+      try {
+        tokenSnapshot = data.run ? validateTokens(data.token_usage) : null;
+        tokenInvalid = false;
+      } catch (error) {
+        // Token evidence must not disable valid activity or timing from the same response.
+        tokenInvalid = true;
+      }
+      try {
+        costSnapshot = data.run ? validateCosts(data.cost_usage) : null;
+        costInvalid = false;
+      } catch (error) {
+        costInvalid = true;
+      }
       snapshot = data;
       // Include request time conservatively rather than extending a lease by network latency.
       receivedAt = started;
@@ -286,6 +582,11 @@
     connected = false;
     hasAttempted = false;
     snapshot = null;
+    tokenSnapshot = null;
+    tokenInvalid = false;
+    costSnapshot = null;
+    costInvalid = false;
+    costDetails.open = false;
     runTitle.textContent = 'Loading selected run…';
     render();
     if (pending) pending.controller.abort();

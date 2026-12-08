@@ -117,6 +117,14 @@ class InstallerTests(unittest.TestCase):
             self.run_install()
         self.assertEqual(before, self.managed_snapshot())
 
+    def test_missing_token_adapter_changes_no_installed_files(self):
+        self.run_install()
+        before = self.managed_snapshot()
+        (self.source / ".agents/skills/dev-team/scripts/token_usage.py").unlink()
+        with self.assertRaisesRegex(ValueError, "Workplace component is missing.*token_usage"):
+            self.run_install()
+        self.assertEqual(before, self.managed_snapshot())
+
     def test_write_failure_restores_original_installation(self):
         self.run_install()
         before = self.managed_snapshot()

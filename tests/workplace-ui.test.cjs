@@ -104,7 +104,7 @@ function createViewer(search = '') {
   let unexpectedRequests = 0;
 
   const context = {
-    window, document, URLSearchParams, AbortController,
+    window, document, URL, URLSearchParams, AbortController,
     performance: { now: () => now },
     setTimeout(callback, delay) {
       const id = ++timerId;
@@ -518,4 +518,428 @@ test('invalid duration counters never replace confirmed timing', async t => {
       assertAsleep(viewer.desk('qa-one'));
     });
   }
+});
+
+function tokenTotals(input = 1000, output = 300, cached = 400) {
+  return { input_tokens: input, output_tokens: output, cached_input_tokens: cached, total_tokens: input + output };
+}
+
+function contributor(id = 'qa-one', overrides = {}) {
+  return { worker_id: id, thread_id: 'thread-' + id, turn_id: 'turn-one', adapter: 'structured',
+    status: 'complete', totals: tokenTotals(), last_sync_at: timestamp, reasons: [], ...overrides };
+}
+
+function tokenUsage(overrides = {}) {
+  return { status: 'complete', totals: tokenTotals(), last_sync_at: timestamp, reasons: [],
+    contributors: [contributor()], review: { signal: 'none', tokens_since_checkpoint: null, checkpoint: null },
+    ...overrides };
+}
+
+test('task token summary displays exact observed counters and cached input is a subset', async () => {
+  const viewer = createViewer();
+  await viewer.poll(state([worker('qa-one', { work_seconds: 180 })], {
+    run: timedRun(), token_usage: tokenUsage()
+  }));
+  assert.equal(viewer.get('run-tokens').hidden, false);
+  assert.equal(viewer.get('token-total').textContent, '1,300');
+  assert.equal(viewer.get('token-input').textContent, '1,000');
+  assert.equal(viewer.get('token-output').textContent, '300');
+  assert.equal(viewer.get('token-cached').textContent, '400');
+  assert.match(viewer.get('token-coverage').textContent, /Complete · 1\/1 contributor turns observed/);
+  assert.equal(viewer.get('token-last-sync').dateTime, timestamp);
+  assert.equal(part(viewer.desk('qa-one'), 'worker-tokens').textContent, 'Tokens: 1,300');
+  assert.match(part(viewer.desk('qa-one'), 'worker-tokens').title, /Cached input \(included\): 400/);
+  assert.equal(viewer.get('token-review').hidden, true);
+  viewer.advanceLocalClock(60000);
+  assert.equal(viewer.get('token-total').textContent, '1,300');
+  assert.equal(viewer.get('elapsed-time').textContent, '10m 0s');
+});
+
+test('partial coverage labels the known subtotal and pending, unavailable and absent API evidence stay unknown', async () => {
+  const viewer = createViewer();
+  await viewer.poll(state([worker('qa-one')], { token_usage: tokenUsage({ status: 'partial',
+    reasons: ['Final response pending', '<b>literal evidence</b>'], contributors: [contributor(),
+      contributor('unbound', { status: 'pending', totals: null })]
+  }) }));
+  assert.equal(viewer.get('token-total').textContent, '1,300');
+  assert.match(viewer.get('token-coverage').textContent, /Partial · observed subtotal · 1\/2/);
+  assert.equal(viewer.get('token-note').textContent, 'Final response pending · <b>literal evidence</b>');
+  assert.equal(viewer.get('token-note').children.length, 0);
+  for (const status of ['pending', 'unavailable']) {
+    await viewer.poll(state([worker('qa-one')], { token_usage: tokenUsage({ status, totals: null,
+      last_sync_at: null, contributors: [contributor('qa-one', { status, totals: null, reasons: ['No final record'] })],
+      reasons: ['No final record'] }) }));
+    for (const id of ['token-total', 'token-input', 'token-output', 'token-cached', 'token-last-sync']) {
+      assert.equal(viewer.get(id).textContent, 'Unavailable');
+    }
+    assert.match(viewer.get('token-coverage').textContent, new RegExp(status === 'pending' ? 'Pending' : 'Unavailable'));
+    assert.match(part(viewer.desk('qa-one'), 'worker-tokens').textContent, new RegExp(status === 'pending' ? 'Pending' : 'Unavailable'));
+    assert.equal(viewer.desk('qa-one').dataset.state, 'working');
+  }
+  await viewer.poll(state([worker('qa-one', { work_seconds: 180 })], { run: timedRun() }));
+  assert.equal(viewer.get('token-total').textContent, 'Unavailable');
+  assert.match(viewer.get('token-note').textContent, /Restart the workplace viewer/);
+  assert.equal(viewer.get('elapsed-time').textContent, '10m 0s');
+  assert.equal(viewer.desk('qa-one').dataset.state, 'working');
+});
+
+test('desk tokens use worker identities, sum distinct turns once and include coordinator only in task summary', async () => {
+  const viewer = createViewer();
+  const first = contributor();
+  await viewer.poll(state([worker('qa-one'), worker('qa-two')], { token_usage: tokenUsage({
+    status: 'partial', totals: tokenTotals(1500, 500, 400), contributors: [first, { ...first },
+      contributor('qa-one', { turn_id: 'turn-two', totals: tokenTotals(200, 100, 0) }),
+      contributor('qa-one', { turn_id: 'turn-three', status: 'pending', totals: null }),
+      contributor('qa-two', { totals: tokenTotals(0, 0, 0) }),
+      contributor('coordinator', { totals: tokenTotals(300, 100, 0) })]
+  }) }));
+  assert.equal(viewer.get('token-total').textContent, '2,000');
+  assert.match(viewer.get('token-coverage').textContent, /4\/5 contributor turns observed/);
+  assert.equal(part(viewer.desk('qa-one'), 'worker-tokens').textContent, 'Tokens: 1,600 · partial');
+  assert.match(part(viewer.desk('qa-one'), 'worker-tokens').title, /Input: 1,200 · Output: 400/);
+  assert.equal(part(viewer.desk('qa-two'), 'worker-tokens').textContent, 'Tokens: 0');
+  assert.equal(viewer.desks.some(desk => desk.dataset.workerId === 'coordinator'), false);
+  for (const desk of viewer.desks.filter(desk => !desk.dataset.workerId)) {
+    assert.equal(part(desk, 'worker-tokens').hidden, true);
+    assert.equal(part(desk, 'worker-tokens').textContent, '');
+  }
+});
+
+test('unknown cached input remains unavailable across contributor turns while confirmed totals stay visible', async () => {
+  const viewer = createViewer();
+  const unknownCached = contributor('qa-one', { status: 'partial', totals: tokenTotals(1000, 300, null),
+    reasons: ['Cached input was not reported'] });
+  await viewer.poll(state([worker('qa-one')], { token_usage: tokenUsage({ status: 'partial',
+    totals: tokenTotals(1200, 400, null), reasons: ['qa-one: Cached input was not reported'],
+    contributors: [unknownCached, contributor('qa-one', { turn_id: 'turn-two', totals: tokenTotals(200, 100, 50) })]
+  }) }));
+  assert.equal(viewer.get('token-total').textContent, '1,600');
+  assert.equal(viewer.get('token-input').textContent, '1,200');
+  assert.equal(viewer.get('token-output').textContent, '400');
+  assert.equal(viewer.get('token-cached').textContent, 'Unavailable');
+  assert.match(viewer.get('token-coverage').textContent, /Partial · observed subtotal/);
+  assert.match(viewer.get('token-note').textContent, /Cached input was not reported/);
+  assert.equal(part(viewer.desk('qa-one'), 'worker-tokens').textContent, 'Tokens: 1,600 · partial');
+  assert.equal(part(viewer.desk('qa-one'), 'worker-tokens').title,
+    'Input: 1,200 · Output: 400 · Cached input (included): Unavailable');
+  assert.equal(viewer.desk('qa-one').dataset.state, 'working');
+  await viewer.poll(state([worker('qa-one')], { token_usage: tokenUsage({ totals: tokenTotals(1200, 400, 0),
+    contributors: [contributor('qa-one', { totals: tokenTotals(1000, 300, 0) }),
+      contributor('qa-one', { turn_id: 'turn-two', totals: tokenTotals(200, 100, 0) })]
+  }) }));
+  assert.equal(viewer.get('token-cached').textContent, '0');
+  assert.equal(part(viewer.desk('qa-one'), 'worker-tokens').title,
+    'Input: 1,200 · Output: 400 · Cached input (included): 0');
+});
+
+test('only an API review-needed signal shows a review with known delta, coverage and checkpoint evidence', async () => {
+  const viewer = createViewer();
+  const review = { signal: 'review-needed', tokens_since_checkpoint: 0, observed_tokens_triggering_review: 1300,
+    checkpoint: { outcome: 'no-progress', evidence: 'QA still fails <case-one>', handbacks: 2, created_at: timestamp } };
+  await viewer.poll(state([], { token_usage: tokenUsage({ status: 'partial', review }) }));
+  assert.equal(viewer.get('token-review').hidden, false);
+  assert.match(viewer.get('token-review-detail').textContent, /Observed tokens triggering review: 1,300/);
+  assert.match(viewer.get('token-review-detail').textContent, /Coverage: Partial · observed subtotal/);
+  assert.match(viewer.get('token-review-detail').textContent, /Handbacks: 2/);
+  assert.match(viewer.get('token-review-detail').textContent, /Evidence: QA still fails <case-one>/);
+  assert.equal(viewer.get('token-review-detail').children.length, 0);
+  for (const signal of ['none', 'insufficient-evidence']) {
+    await viewer.poll(state([], { token_usage: tokenUsage({ review: { ...review, signal } }) }));
+    assert.equal(viewer.get('token-review').hidden, true);
+    assert.equal(viewer.get('token-review-detail').textContent, '');
+  }
+  await viewer.poll(state([], { token_usage: tokenUsage({ review: { ...review, observed_tokens_triggering_review: null } }) }));
+  assert.match(viewer.get('token-review-detail').textContent, /Observed tokens triggering review: Unavailable/);
+});
+
+test('review alert uses the checkpoint triggering delta after the current checkpoint counter resets', async () => {
+  const viewer = createViewer();
+  const checkpoint = { outcome: 'no-progress', evidence: 'No verified result after correction', handbacks: 2,
+    created_at: timestamp, totals: tokenTotals(), tokens_since_previous: 900 };
+  const review = { signal: 'review-needed', tokens_since_checkpoint: 0,
+    observed_tokens_triggering_review: 1300, checkpoint };
+  await viewer.poll(state([], { token_usage: tokenUsage({ review }) }));
+  assert.equal(viewer.get('token-review').hidden, false);
+  assert.match(viewer.get('token-review-detail').textContent, /Observed tokens triggering review: 1,300/);
+  await viewer.poll(state([], { token_usage: tokenUsage({ review: { ...review, observed_tokens_triggering_review: null } }) }));
+  assert.match(viewer.get('token-review-detail').textContent, /Observed tokens triggering review: 900/);
+  const legacyReview = { ...review };
+  delete legacyReview.observed_tokens_triggering_review;
+  await viewer.poll(state([], { token_usage: tokenUsage({ review: legacyReview }) }));
+  assert.match(viewer.get('token-review-detail').textContent, /Observed tokens triggering review: 900/);
+});
+
+test('invalid token counters preserve confirmed tokens without corrupting valid timing and activity', async t => {
+  const invalid = [
+    { input_tokens: -1 }, { input_tokens: '1000' }, { output_tokens: Infinity },
+    { output_tokens: NaN }, { cached_input_tokens: 1001 }, { cached_input_tokens: -1 },
+    { total_tokens: 1700 }, { total_tokens: Number.MAX_SAFE_INTEGER + 1 }, { input_tokens: 0.5 }
+  ];
+  for (const values of invalid) {
+    await t.test(JSON.stringify(values), async () => {
+      const viewer = createViewer();
+      await viewer.poll(state([worker('qa-one')], { token_usage: tokenUsage() }));
+      await viewer.poll(state([worker('qa-one', { work_seconds: 181, activity: 'Checking current activity' })], {
+        run: timedRun({ elapsed_seconds: 601 }), token_usage: tokenUsage({ totals: { ...tokenTotals(), ...values } })
+      }));
+      assert.equal(viewer.get('token-total').textContent, '1,300');
+      assert.equal(viewer.get('run-tokens').dataset.state, 'stale');
+      assert.match(viewer.get('token-note').textContent, /invalid token update/);
+      assert.equal(viewer.get('elapsed-time').textContent, '10m 1s');
+      assert.equal(part(viewer.desk('qa-one'), 'bubble-copy').textContent, 'Checking current activity');
+      assert.equal(viewer.desk('qa-one').dataset.state, 'working');
+    });
+  }
+  const viewer = createViewer();
+  await viewer.poll(state([worker('qa-one')], { token_usage: tokenUsage({ contributors: [
+    contributor('qa-one', { totals: { ...tokenTotals(), total_tokens: 99 } })] }) }));
+  assert.equal(viewer.get('token-total').textContent, 'Unavailable');
+  assert.equal(viewer.desk('qa-one').dataset.state, 'working');
+});
+
+test('token values freeze offline, clear on run changes and persist for completed tasks', async () => {
+  const viewer = createViewer();
+  const data = state([worker('qa-one')], { token_usage: tokenUsage() });
+  await viewer.poll(data);
+  await viewer.poll(new Error('Offline'));
+  viewer.advanceLocalClock(3600000);
+  assert.equal(viewer.get('token-total').textContent, '1,300');
+  assert.equal(viewer.get('token-last-sync').dateTime, timestamp);
+  assert.match(viewer.get('token-note').textContent, /Last confirmed tokens · disconnected/);
+  assert.equal(part(viewer.desk('qa-one'), 'worker-tokens').textContent, 'Tokens: 1,300 · stale');
+  assertAsleep(viewer.desk('qa-one'));
+  viewer.get('run-select').value = 'run-two';
+  viewer.get('run-select').dispatch('change');
+  assert.equal(viewer.get('run-tokens').hidden, true);
+  assert.equal(viewer.get('token-total').textContent, 'Unavailable');
+  assert.equal(viewer.get('token-last-sync').dateTime, '');
+  const completed = state([worker('qa-one', { state: 'idle', idle_reason: 'finished', activity: null,
+    lease_remaining_ms: 0 })], { run: timedRun({ id: 'run-two', status: 'finished', finished_at: nextTimestamp }),
+    token_usage: tokenUsage({ totals: tokenTotals(2, 1, 1), contributors: [contributor('qa-one', { totals: tokenTotals(2, 1, 1) })] }) });
+  await viewer.poll(completed);
+  assert.equal(viewer.get('token-total').textContent, '3');
+  viewer.advanceLocalClock(7200000);
+  await viewer.poll(completed);
+  assert.equal(viewer.get('token-total').textContent, '3');
+  assertAsleep(viewer.desk('qa-one'));
+  const reloaded = createViewer('?run=run-two');
+  await reloaded.poll(completed);
+  assert.equal(reloaded.get('token-total').textContent, '3');
+  reloaded.goOffline();
+  assert.equal(reloaded.get('token-total').textContent, '3');
+  assert.equal(reloaded.get('run-tokens').dataset.state, 'stale');
+});
+
+test('no selected task hides token summary and leaves unused desks without invented token zeros', async () => {
+  const viewer = createViewer();
+  await viewer.poll(state([], { run: null, runs: [] }));
+  assert.equal(viewer.get('run-tokens').hidden, true);
+  viewer.desks.forEach(desk => assert.equal(part(desk, 'worker-tokens').textContent, ''));
+});
+
+function costEntry(overrides = {}) {
+  return { status: 'complete', priced_subtotal_usd: '0.12', reasons: [],
+    coverage: { observed_responses: 2, priced_responses: 2, priced_categories: 6, total_categories: 6 }, ...overrides };
+}
+
+function costUsage(overrides = {}) {
+  return { ...costEntry(), currency: 'USD', basis: 'standard-api-equivalent',
+    workers: [{ worker_id: 'qa-one', ...costEntry() }],
+    quote: { source_url: 'https://developers.openai.com/api/docs/pricing.md', fetched_at: timestamp,
+      source_sha256: 'a'.repeat(64), pinned_at: nextTimestamp, stale: false }, ...overrides };
+}
+
+test('dollars are primary, cached context is explained, and each actual worker uses its server aggregate', async () => {
+  const html = fs.readFileSync(path.join(__dirname,
+    '../.agents/skills/dev-team/assets/workplace/index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname,
+    '../.agents/skills/dev-team/assets/workplace/workplace.css'), 'utf8');
+  assert.ok(html.indexOf('id="run-cost"') < html.indexOf('id="run-timing"'));
+  assert.ok(html.indexOf('id="run-cost"') < html.indexOf('id="run-tokens"'));
+  assert.match(html, /Standard API-equivalent USD <strong>ESTIMATE/);
+  assert.match(html, /not your subscription charge/);
+  assert.match(html, /Cached input is reused context, already included in input tokens/);
+  assert.match(css, /\.cost-total[^}]*font-size: 30px/);
+  const viewer = createViewer();
+  await viewer.poll(state([worker('qa-one'), worker('qa-two')], { run: timedRun(), token_usage: tokenUsage(),
+    cost_usage: costUsage({ priced_subtotal_usd: '1.25', workers: [
+      { worker_id: 'qa-one', ...costEntry({ priced_subtotal_usd: '0.12' }) },
+      { worker_id: 'qa-two', ...costEntry({ priced_subtotal_usd: '0.34' }) }
+    ] }) }));
+  assert.equal(viewer.get('cost-total').textContent, '$1.25', 'task total is not a sum recalculated from visible workers');
+  assert.equal(part(viewer.desk('qa-one'), 'worker-cost').textContent, '-$0.12 est.');
+  assert.equal(part(viewer.desk('qa-two'), 'worker-cost').textContent, '-$0.34 est.');
+  assert.match(viewer.get('cost-coverage').textContent, /Complete · 2\/2 responses with priced categories · 6\/6 categories/);
+  assert.equal(viewer.get('token-total').textContent, '1,300');
+  viewer.desks.filter(desk => !desk.dataset.workerId).forEach(desk => {
+    assert.equal(part(desk, 'worker-cost').hidden, true);
+    assert.equal(part(desk, 'worker-cost').textContent, '');
+  });
+});
+
+test('partial dollars are a priced subtotal, unknown workers never get fake zero dollars, and tiny costs remain positive', async () => {
+  const viewer = createViewer();
+  const partial = costEntry({ status: 'partial', priced_subtotal_usd: '0.0000000000123',
+    coverage: { observed_responses: 3, priced_responses: 1, priced_categories: 2, total_categories: 9 },
+    reasons: ['Unknown model <literal>'] });
+  await viewer.poll(state([worker('qa-one'), worker('qa-two'), worker('qa-three')], {
+    cost_usage: costUsage({ ...partial, workers: [{ worker_id: 'qa-one', ...partial },
+      { worker_id: 'qa-two', ...costEntry({ status: 'unavailable', priced_subtotal_usd: null }) }] })
+  }));
+  assert.equal(viewer.get('cost-total').textContent, '$0.0000000000123');
+  assert.match(viewer.get('cost-coverage').textContent, /Partial · priced subtotal · 1\/3/);
+  assert.equal(part(viewer.desk('qa-one'), 'worker-cost').textContent, '-$0.0000000000123 est. · partial subtotal');
+  assert.equal(part(viewer.desk('qa-two'), 'worker-cost').textContent, 'Unavailable');
+  assert.equal(part(viewer.desk('qa-three'), 'worker-cost').textContent, 'Unavailable');
+  assert.equal(viewer.get('cost-reasons').textContent, 'Unknown model <literal>');
+  assert.equal(viewer.get('cost-reasons').children.length, 0);
+  assert.doesNotMatch(viewer.get('cost-note').textContent, /Unknown model/);
+  await viewer.poll(state([worker('qa-one')], { cost_usage: costUsage({ priced_subtotal_usd: '0',
+    workers: [{ worker_id: 'qa-one', ...costEntry({ priced_subtotal_usd: '0' }) }] }) }));
+  assert.equal(viewer.get('cost-total').textContent, '$0.00', 'confirmed zero remains distinct from unavailable');
+  assert.equal(part(viewer.desk('qa-one'), 'worker-cost').textContent, '-$0.00 est.');
+});
+
+test('pricing provenance, pinned time and stale validated cache are visible with safe literal text', async () => {
+  const html = fs.readFileSync(path.join(__dirname,
+    '../.agents/skills/dev-team/assets/workplace/index.html'), 'utf8');
+  const details = html.match(/<details\b[^>]*id="cost-details"[^>]*>([\s\S]*?)<\/details>/);
+  assert.ok(details, 'pricing details use native accessible disclosure');
+  assert.doesNotMatch(details[0].split('>')[0], /\bopen\b/, 'pricing details start collapsed');
+  assert.match(details[1], /<summary>Pricing details<\/summary>/);
+  assert.match(details[1], /id="cost-reasons"/);
+  assert.match(details[1], /id="cost-provenance"/);
+  const viewer = createViewer();
+  const usage = costUsage();
+  usage.quote.stale = true;
+  usage.quote.refresh_error = 'Network <offline>';
+  await viewer.poll(state([worker('qa-one')], { cost_usage: usage }));
+  const provenance = viewer.get('cost-provenance');
+  const link = provenance.children.find(node => node.tagName === 'a');
+  assert.equal(link.href, usage.quote.source_url);
+  assert.equal(link.rel, 'noopener noreferrer');
+  assert.equal(provenance.children.find(node => node.tagName === 'time').dateTime, timestamp);
+  assert.match(provenance.textContent, /Pinned 2026-12-08T16:01:00Z/);
+  assert.ok(provenance.textContent.includes(usage.quote.source_sha256));
+  assert.match(provenance.textContent, /Stale rates: using the last validated pricing snapshot/);
+  assert.match(provenance.textContent, /Refresh: Network <offline>/);
+  assert.equal(provenance.children.length, 2);
+  assert.equal(viewer.get('cost-details').hidden, false);
+  assert.equal(viewer.get('cost-source').children.find(node => node.tagName === 'a').href, usage.quote.source_url);
+  assert.equal(viewer.get('cost-source').children.find(node => node.tagName === 'time').dateTime, timestamp);
+  assert.doesNotMatch(viewer.get('cost-source').textContent, /Pinned|SHA256|Network/);
+  assert.doesNotMatch(viewer.get('cost-note').textContent, /SHA256|Network <offline>/);
+  assert.equal(viewer.get('run-cost').dataset.state, 'stale');
+  assert.equal(part(viewer.desk('qa-one'), 'worker-cost').textContent, '-$0.12 est. · stale');
+});
+
+test('missing cache-write TTL retains its partial subtotal without claiming a fully priced response', async () => {
+  const viewer = createViewer();
+  const missingTTL = costEntry({ status: 'partial', priced_subtotal_usd: '0.0034',
+    coverage: { observed_responses: 1, priced_responses: 1, priced_categories: 3, total_categories: 5 },
+    reasons: ['cache_write_tokens_details: missing ttl_30m_tokens and ttl_12h_tokens'] });
+  const usage = costUsage({ ...missingTTL, workers: [{ worker_id: 'qa-one', ...missingTTL }] });
+  await viewer.poll(state([worker('qa-one')], { cost_usage: usage }));
+  assert.equal(viewer.get('cost-total').textContent, '$0.0034');
+  assert.equal(viewer.get('cost-coverage').textContent,
+    'Partial · priced subtotal · 1/1 responses with priced categories · 3/5 categories priced');
+  assert.doesNotMatch(viewer.get('cost-coverage').textContent, /fully priced/);
+  assert.doesNotMatch(part(viewer.desk('qa-one'), 'worker-cost').title, /fully priced/);
+  assert.equal(part(viewer.desk('qa-one'), 'worker-cost').textContent, '-$0.0034 est. · partial subtotal');
+  assert.doesNotMatch(viewer.get('cost-note').textContent, /cache_write_tokens_details|ttl_/);
+  assert.match(viewer.get('cost-reasons').textContent, /cache_write_tokens_details/);
+  await viewer.poll(state([worker('qa-one')], { cost_usage: { ...usage,
+    coverage: { ...missingTTL.coverage, unresolved_sources: 2 } } }));
+  assert.equal(viewer.get('cost-coverage').textContent,
+    'Partial · priced subtotal · 1/1 responses with priced categories · 3/5 categories priced · 2 additional sources unavailable');
+  assert.equal(viewer.get('cost-total').textContent, '$0.0034');
+  await viewer.poll(state([worker('qa-one')], { cost_usage: { ...usage,
+    coverage: { ...missingTTL.coverage, unresolved_sources: 1 } } }));
+  assert.match(viewer.get('cost-coverage').textContent, /1 additional source unavailable$/);
+});
+
+test('pending and old API costs stay unknown without deriving prices from models or token totals', async () => {
+  const viewer = createViewer();
+  for (const status of ['pending', 'unavailable']) {
+    const unknown = costEntry({ status, priced_subtotal_usd: null,
+      coverage: { observed_responses: 0, priced_responses: 0, priced_categories: 0, total_categories: 0 } });
+    await viewer.poll(state([worker('qa-one')], { token_usage: tokenUsage(), cost_usage: costUsage({ ...unknown,
+      quote: null, workers: [{ worker_id: 'qa-one', ...unknown }] }) }));
+    assert.equal(viewer.get('cost-total').textContent, 'Unavailable');
+    assert.match(viewer.get('cost-coverage').textContent, new RegExp(status === 'pending' ? 'Pending' : 'Unavailable'));
+    assert.equal(viewer.get('cost-provenance').textContent, '');
+  }
+  await viewer.poll(state([worker('qa-one')], { run: timedRun(), token_usage: tokenUsage({
+    model: 'gpt-6.2-sol', contributors: [contributor('qa-one', { model: 'gpt-6.2-sol' })]
+  }) }));
+  assert.equal(viewer.get('cost-total').textContent, 'Unavailable');
+  assert.equal(part(viewer.desk('qa-one'), 'worker-cost').textContent, 'Unavailable');
+  assert.equal(viewer.get('elapsed-time').textContent, '10m 0s');
+  assert.equal(viewer.get('token-total').textContent, '1,300');
+  assert.doesNotMatch(viewer.get('run-cost').textContent, /undefined|NaN/);
+});
+
+test('invalid cost payloads preserve confirmed dollars and do not corrupt timing, tokens or activity', async t => {
+  const cases = [
+    ...['-1', 'NaN', 'Infinity', '1e2', '', ' 0.12', '0x12', '1' + '0'.repeat(400), 0.12, NaN, Infinity]
+      .map(value => ({ priced_subtotal_usd: value })),
+    { currency: 'EUR' }, { basis: 'subscription-charge' },
+    { coverage: { ...costEntry().coverage, unresolved_sources: -1 } },
+    { quote: { ...costUsage().quote, source_url: 'javascript:alert(1)' } },
+    { quote: { ...costUsage().quote, source_url: 'https://developers.openai.com.evil.test/pricing' } },
+    { quote: { ...costUsage().quote, source_url: 'https://user:secret@developers.openai.com/pricing' } },
+    { quote: { ...costUsage().quote, source_sha256: 'unverified' } },
+    { quote: null }, { workers: [{ worker_id: 'qa-one', ...costEntry({ priced_subtotal_usd: '-0.1' }) }] }
+  ];
+  for (const [index, invalid] of cases.entries()) {
+    await t.test('invalid cost ' + index, async () => {
+      const viewer = createViewer();
+      await viewer.poll(state([worker('qa-one')], { cost_usage: costUsage() }));
+      await viewer.poll(state([worker('qa-one', { work_seconds: 181, activity: 'Current observed work' })], {
+        run: timedRun({ elapsed_seconds: 601 }), token_usage: tokenUsage(), cost_usage: costUsage(invalid)
+      }));
+      assert.equal(viewer.get('cost-total').textContent, '$0.12');
+      assert.equal(viewer.get('run-cost').dataset.state, 'stale');
+      assert.match(viewer.get('cost-note').textContent, /invalid cost update/);
+      assert.equal(viewer.get('token-total').textContent, '1,300');
+      assert.equal(viewer.get('elapsed-time').textContent, '10m 1s');
+      assert.equal(part(viewer.desk('qa-one'), 'bubble-copy').textContent, 'Current observed work');
+      assert.equal(viewer.desk('qa-one').dataset.state, 'working');
+    });
+  }
+  const viewer = createViewer();
+  await viewer.poll(state([worker('qa-one')], { token_usage: tokenUsage(), cost_usage: costUsage({ currency: 'EUR' }) }));
+  assert.equal(viewer.get('cost-total').textContent, 'Unavailable');
+  assert.equal(viewer.get('token-total').textContent, '1,300');
+});
+
+test('confirmed dollars freeze offline, clear on selection and survive completed-run polling and reload', async () => {
+  const viewer = createViewer();
+  await viewer.poll(state([worker('qa-one')], { cost_usage: costUsage() }));
+  viewer.goOffline();
+  viewer.advanceLocalClock(3600000);
+  assert.equal(viewer.get('cost-total').textContent, '$0.12');
+  assert.match(viewer.get('cost-note').textContent, /Last confirmed estimate · disconnected/);
+  assert.equal(part(viewer.desk('qa-one'), 'worker-cost').textContent, '-$0.12 est. · stale');
+  viewer.get('run-select').value = 'run-two';
+  viewer.get('run-select').dispatch('change');
+  assert.equal(viewer.get('run-cost').hidden, true);
+  assert.equal(viewer.get('cost-total').textContent, 'Unavailable');
+  assert.equal(viewer.get('cost-provenance').textContent, '');
+  assert.equal(viewer.get('cost-source').textContent, '');
+  assert.equal(viewer.get('cost-reasons').textContent, '');
+  assert.equal(viewer.get('cost-details').open, false);
+  const completed = state([worker('qa-one', { state: 'idle', idle_reason: 'finished', activity: null,
+    lease_remaining_ms: 0 })], { run: timedRun({ id: 'run-two', status: 'finished' }), cost_usage: costUsage({ priced_subtotal_usd: '7.89' }) });
+  await viewer.poll(completed);
+  viewer.advanceLocalClock(7200000);
+  await viewer.poll(completed);
+  assert.equal(viewer.get('cost-total').textContent, '$7.89');
+  assertAsleep(viewer.desk('qa-one'));
+  const reloaded = createViewer('?run=run-two');
+  await reloaded.poll(completed);
+  assert.equal(reloaded.get('cost-total').textContent, '$7.89');
+  await reloaded.poll(new Error('Offline'));
+  assert.equal(reloaded.get('cost-total').textContent, '$7.89');
+  assert.equal(reloaded.get('run-cost').dataset.state, 'stale');
 });

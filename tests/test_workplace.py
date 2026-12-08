@@ -3,6 +3,7 @@ from contextlib import closing
 import io
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -30,6 +31,9 @@ class WorkplaceTests(unittest.TestCase):
         self.scratch = tempfile.TemporaryDirectory(prefix="dev-team-live-test-")
         self.addCleanup(self.scratch.cleanup)
         self.project = Path(self.scratch.name)
+        environment = patch.dict(os.environ, {"CODEX_HOME": str(self.project / "codex-home"), "DEV_TEAM_PRICING_OFFLINE": "1"})
+        environment.start()
+        self.addCleanup(environment.stop)
         self.run = workplace.start_run(self.project, "Real reporting test", "test-run")["run_id"]
 
     def report(self, kind="start", **changes):
@@ -317,6 +321,15 @@ class WorkplaceTests(unittest.TestCase):
         copied_script = self.project / "copied skill/scripts/workplace.py"
         copied_script.parent.mkdir(parents=True)
         shutil.copyfile(SCRIPT, copied_script)
+        shutil.copyfile(SCRIPT.with_name("token_usage.py"), copied_script.with_name("token_usage.py"))
+        shutil.copyfile(SCRIPT.with_name("model_pricing.py"), copied_script.with_name("model_pricing.py"))
+        copied_rates = copied_script.parent.parent / "assets/model-pricing.json"
+        copied_rates.parent.mkdir(parents=True)
+        shutil.copyfile(SCRIPT.parent.parent / "assets/model-pricing.json", copied_rates)
+
+        def revision():
+            return hashlib.sha256(b"\0".join(path.read_bytes() for path in
+                (copied_script, copied_script.with_name("token_usage.py"), copied_script.with_name("model_pricing.py"), copied_rates))).hexdigest()
 
         def launch():
             process = subprocess.Popen(
@@ -338,7 +351,7 @@ class WorkplaceTests(unittest.TestCase):
             old_health = json.load(response)
         self.assertEqual(old_health["backend_revision"], workplace.BACKEND_REVISION)
         copied_script.write_bytes(copied_script.read_bytes() + b"\n# Simulated backend upgrade\n")
-        new_revision = hashlib.sha256(copied_script.read_bytes()).hexdigest()
+        new_revision = revision()
         with urlopen(old_address + "api/health") as response:
             self.assertEqual(json.load(response)["backend_revision"], old_health["backend_revision"])
         new_address, new_process = launch()
@@ -353,6 +366,24 @@ class WorkplaceTests(unittest.TestCase):
         self.assertIn("elapsed_seconds", state["run"])
         self.assertIn("agent_work_seconds", state["run"])
         self.assertTrue(all("work_seconds" in worker for worker in state["workers"]))
+
+        copied_tokens = copied_script.with_name("token_usage.py")
+        copied_tokens.write_bytes(copied_tokens.read_bytes() + b"\n# Simulated token adapter upgrade\n")
+        adapter_revision = revision()
+        adapter_address, adapter_process = launch()
+        self.assertNotEqual(adapter_address, new_address)
+        self.assertIsNone(new_process.poll())
+        self.assertIsNone(adapter_process.poll())
+        with urlopen(adapter_address + "api/health") as response:
+            self.assertEqual(json.load(response)["backend_revision"], adapter_revision)
+
+        copied_rates.write_bytes(copied_rates.read_bytes() + b"\n")
+        price_address, price_process = launch()
+        self.assertNotEqual(price_address, adapter_address)
+        self.assertIsNone(adapter_process.poll())
+        self.assertIsNone(price_process.poll())
+        with urlopen(price_address + "api/health") as response:
+            self.assertEqual(json.load(response)["backend_revision"], revision())
 
     def test_stale_viewer_registration_recovers_and_old_owner_cannot_remove_new_one(self):
         with closing(workplace.open_store(self.project)) as database, database:

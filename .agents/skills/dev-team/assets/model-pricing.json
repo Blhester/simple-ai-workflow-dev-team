@@ -1,0 +1,371 @@
+{
+  "basis": "standard-api-equivalent",
+  "context_input_threshold": 272000,
+  "currency": "USD",
+  "fetched_at": "2026-12-08T18:38:59.099457Z",
+  "models": {
+    "gpt-4.1": {
+      "all": {
+        "cached_input": "0.50",
+        "input": "2.00",
+        "output": "8.00",
+        "write_12h": null,
+        "write_30m": null
+      }
+    },
+    "gpt-4.1-mini": {
+      "all": {
+        "cached_input": "0.10",
+        "input": "0.40",
+        "output": "1.60",
+        "write_12h": null,
+        "write_30m": null
+      }
+    },
+    "gpt-4o": {
+      "all": {
+        "cached_input": "1.25",
+        "input": "2.50",
+        "output": "10.00",
+        "write_12h": null,
+        "write_30m": null
+      }
+    },
+    "gpt-4o-mini": {
+      "all": {
+        "cached_input": "0.075",
+        "input": "0.15",
+        "output": "0.60",
+        "write_12h": null,
+        "write_30m": null
+      }
+    },
+    "gpt-5": {
+      "all": {
+        "cached_input": "0.125",
+        "input": "1.25",
+        "output": "10.00",
+        "write_12h": null,
+        "write_30m": null
+      }
+    },
+    "gpt-5-mini": {
+      "all": {
+        "cached_input": "0.025",
+        "input": "0.25",
+        "output": "2.00",
+        "write_12h": null,
+        "write_30m": null
+      }
+    },
+    "gpt-5-nano": {
+      "all": {
+        "cached_input": "0.005",
+        "input": "0.05",
+        "output": "0.40",
+        "write_12h": null,
+        "write_30m": null
+      }
+    },
+    "gpt-5-pro": {
+      "all": {
+        "cached_input": null,
+        "input": "15.00",
+        "output": "120.00",
+        "write_12h": null,
+        "write_30m": null
+      }
+    },
+    "gpt-5.1": {
+      "all": {
+        "cached_input": "0.125",
+        "input": "1.25",
+        "output": "10.00",
+        "write_12h": null,
+        "write_30m": null
+      }
+    },
+    "gpt-5.2": {
+      "all": {
+        "cached_input": "0.175",
+        "input": "1.75",
+        "output": "14.00",
+        "write_12h": null,
+        "write_30m": null
+      }
+    },
+    "gpt-5.2-pro": {
+      "all": {
+        "cached_input": null,
+        "input": "21.00",
+        "output": "168.00",
+        "write_12h": null,
+        "write_30m": null
+      }
+    },
+    "gpt-5.4": {
+      "long": {
+        "cached_input": "0.50",
+        "input": "5.00",
+        "output": "22.50",
+        "write_12h": null,
+        "write_30m": null
+      },
+      "short": {
+        "cached_input": "0.25",
+        "input": "2.50",
+        "output": "15.00",
+        "write_12h": null,
+        "write_30m": null
+      }
+    },
+    "gpt-5.4-mini": {
+      "all": {
+        "cached_input": "0.075",
+        "input": "0.75",
+        "output": "4.50",
+        "write_12h": null,
+        "write_30m": null
+      }
+    },
+    "gpt-5.4-nano": {
+      "all": {
+        "cached_input": "0.02",
+        "input": "0.20",
+        "output": "1.25",
+        "write_12h": null,
+        "write_30m": null
+      }
+    },
+    "gpt-5.4-pro": {
+      "long": {
+        "cached_input": null,
+        "input": "60.00",
+        "output": "270.00",
+        "write_12h": null,
+        "write_30m": null
+      },
+      "short": {
+        "cached_input": null,
+        "input": "30.00",
+        "output": "180.00",
+        "write_12h": null,
+        "write_30m": null
+      }
+    },
+    "gpt-5.5": {
+      "long": {
+        "cached_input": "1.00",
+        "input": "10.00",
+        "output": "45.00",
+        "write_12h": null,
+        "write_30m": null
+      },
+      "short": {
+        "cached_input": "0.50",
+        "input": "5.00",
+        "output": "30.00",
+        "write_12h": null,
+        "write_30m": null
+      }
+    },
+    "gpt-5.5-pro": {
+      "long": {
+        "cached_input": null,
+        "input": "60.00",
+        "output": "270.00",
+        "write_12h": null,
+        "write_30m": null
+      },
+      "short": {
+        "cached_input": null,
+        "input": "30.00",
+        "output": "180.00",
+        "write_12h": null,
+        "write_30m": null
+      }
+    },
+    "gpt-5.6-luna": {
+      "long": {
+        "cached_input": "0.04",
+        "input": "0.40",
+        "output": "1.80",
+        "write_12h": "1.00",
+        "write_30m": "0.50"
+      },
+      "short": {
+        "cached_input": "0.02",
+        "input": "0.20",
+        "output": "1.20",
+        "write_12h": "0.50",
+        "write_30m": "0.25"
+      }
+    },
+    "gpt-5.6-sol": {
+      "long": {
+        "cached_input": "1.00",
+        "input": "10.00",
+        "output": "45.00",
+        "write_12h": "25.00",
+        "write_30m": "12.50"
+      },
+      "short": {
+        "cached_input": "0.50",
+        "input": "5.00",
+        "output": "30.00",
+        "write_12h": "12.50",
+        "write_30m": "6.25"
+      }
+    },
+    "gpt-5.6-terra": {
+      "long": {
+        "cached_input": "0.40",
+        "input": "4.00",
+        "output": "18.00",
+        "write_12h": "10.00",
+        "write_30m": "5.00"
+      },
+      "short": {
+        "cached_input": "0.20",
+        "input": "2.00",
+        "output": "12.00",
+        "write_12h": "5.00",
+        "write_30m": "2.50"
+      }
+    },
+    "gpt-6-astra": {
+      "long": {
+        "cached_input": "2.00",
+        "input": "20.00",
+        "output": "75.00",
+        "write_12h": "50.00",
+        "write_30m": "25.00"
+      },
+      "short": {
+        "cached_input": "1.00",
+        "input": "10.00",
+        "output": "50.00",
+        "write_12h": "25.00",
+        "write_30m": "12.50"
+      }
+    },
+    "gpt-6-luna": {
+      "long": {
+        "cached_input": "0.02",
+        "input": "0.20",
+        "output": "0.75",
+        "write_12h": "0.50",
+        "write_30m": "0.25"
+      },
+      "short": {
+        "cached_input": "0.01",
+        "input": "0.10",
+        "output": "0.50",
+        "write_12h": "0.25",
+        "write_30m": "0.125"
+      }
+    },
+    "gpt-6-sol": {
+      "long": {
+        "cached_input": "0.40",
+        "input": "4.00",
+        "output": "15.00",
+        "write_12h": "10.00",
+        "write_30m": "5.00"
+      },
+      "short": {
+        "cached_input": "0.20",
+        "input": "2.00",
+        "output": "10.00",
+        "write_12h": "5.00",
+        "write_30m": "2.50"
+      }
+    },
+    "gpt-6.1-sol": {
+      "long": {
+        "cached_input": "0.20",
+        "input": "4.00",
+        "output": "15.00",
+        "write_12h": "10.00",
+        "write_30m": "5.00"
+      },
+      "short": {
+        "cached_input": "0.10",
+        "input": "2.00",
+        "output": "10.00",
+        "write_12h": "5.00",
+        "write_30m": "2.50"
+      }
+    },
+    "gpt-6.1-terra": {
+      "long": {
+        "cached_input": "0.10",
+        "input": "2.00",
+        "output": "7.50",
+        "write_12h": "5.00",
+        "write_30m": "2.50"
+      },
+      "short": {
+        "cached_input": "0.05",
+        "input": "1.00",
+        "output": "5.00",
+        "write_12h": "2.50",
+        "write_30m": "1.25"
+      }
+    },
+    "gpt-6.2-astra": {
+      "long": {
+        "cached_input": "0.80",
+        "input": "16.00",
+        "output": "60.00",
+        "write_12h": "40.00",
+        "write_30m": "20.00"
+      },
+      "short": {
+        "cached_input": "0.40",
+        "input": "8.00",
+        "output": "40.00",
+        "write_12h": "20.00",
+        "write_30m": "10.00"
+      }
+    },
+    "gpt-6.2-sol": {
+      "long": {
+        "cached_input": "0.20",
+        "input": "4.00",
+        "output": "15.00",
+        "write_12h": "10.00",
+        "write_30m": "5.00"
+      },
+      "short": {
+        "cached_input": "0.10",
+        "input": "2.00",
+        "output": "10.00",
+        "write_12h": "5.00",
+        "write_30m": "2.50"
+      }
+    },
+    "o3": {
+      "all": {
+        "cached_input": "0.50",
+        "input": "2.00",
+        "output": "8.00",
+        "write_12h": null,
+        "write_30m": null
+      }
+    },
+    "o3-pro": {
+      "all": {
+        "cached_input": null,
+        "input": "20.00",
+        "output": "80.00",
+        "write_12h": null,
+        "write_30m": null
+      }
+    }
+  },
+  "schema_version": 1,
+  "source_sha256": "c78ae71a88b175dad7559ac2afe9a6eddf60f3ef320c51db43527d22303a6aca",
+  "source_url": "https://developers.openai.com/api/docs/pricing.md",
+  "unit_tokens": 1000000
+}

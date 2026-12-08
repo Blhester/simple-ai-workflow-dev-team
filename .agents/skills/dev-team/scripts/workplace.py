@@ -3,10 +3,13 @@
 import argparse
 from contextlib import closing
 from datetime import datetime, timezone
+from decimal import Decimal
 import hashlib
+import importlib.util
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -32,7 +35,175 @@ LEASE_SECONDS = 120
 ASSETS = Path(__file__).resolve().parents[1] / "assets" / "workplace"
 # Identify the code loaded by this process, rather than rereading an updated
 # file when an already-running server answers a later compatibility check.
-BACKEND_REVISION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+TOKEN_SCRIPT = Path(__file__).with_name("token_usage.py")
+PRICING_SCRIPT = Path(__file__).with_name("model_pricing.py")
+PRICING_DATA = ASSETS.parent / "model-pricing.json"
+BACKEND_REVISION = hashlib.sha256(b"\0".join(path.read_bytes() for path in
+    (Path(__file__), TOKEN_SCRIPT, PRICING_SCRIPT, PRICING_DATA))).hexdigest()
+_TOKEN_MODULE = None
+_PRICING_MODULE = None
+_TOKEN_LOCK = threading.Lock()
+
+
+def token_module():
+    global _TOKEN_MODULE
+    with _TOKEN_LOCK:
+        if _TOKEN_MODULE is None:
+            spec = importlib.util.spec_from_file_location("_dev_team_tokens_" + BACKEND_REVISION, TOKEN_SCRIPT)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = module
+            spec.loader.exec_module(module)
+            _TOKEN_MODULE = module
+    return _TOKEN_MODULE
+
+
+def expected_token_workers(project, run_id):
+    with closing(open_store(project)) as database:
+        return ["coordinator"] + [row[0] for row in database.execute(
+            "SELECT DISTINCT worker_id FROM assignments WHERE run_id=?", (run_id,))]
+
+
+def pricing_module():
+    global _PRICING_MODULE
+    with _TOKEN_LOCK:
+        if _PRICING_MODULE is None:
+            spec = importlib.util.spec_from_file_location("_dev_team_prices_" + BACKEND_REVISION, PRICING_SCRIPT)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = module
+            spec.loader.exec_module(module)
+            _PRICING_MODULE = module
+    return _PRICING_MODULE
+
+
+def current_price_quote():
+    prices = pricing_module()
+    directory = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser().resolve() / "dev-team/pricing"
+    now = datetime.now(timezone.utc).isoformat()
+    if os.environ.get("DEV_TEAM_PRICING_OFFLINE") == "1":
+        catalog = prices._read_catalog(directory / "model-pricing.json") or prices._read_catalog(PRICING_DATA)
+        return {"catalog": catalog, "source_url": prices.SOURCE_URL,
+                "fetched_at": catalog["fetched_at"] if catalog else None,
+                "source_sha256": catalog["source_sha256"] if catalog else None,
+                "stale": True, "refresh_error": "Offline pricing mode; rates were not refreshed"}
+    return prices.refresh_catalog(directory, now)
+
+
+def read_cost_quote(project, run_id):
+    with closing(open_store(project)) as database:
+        row = database.execute("SELECT quote FROM cost_quotes WHERE run_id=?", (run_id,)).fetchone()
+    if row is None:
+        return None
+    quote = json.loads(row["quote"])
+    fetched = quote.get("fetched_at")
+    if fetched:
+        day = datetime.fromisoformat(fetched.replace("Z", "+00:00")).date()
+        quote["stale"] = bool(quote.get("stale") or day != datetime.now(timezone.utc).date())
+    return quote
+
+
+def pin_cost_quotes(project, run_id=None):
+    with closing(open_store(project)) as database:
+        query = "SELECT id FROM runs WHERE id NOT IN (SELECT run_id FROM cost_quotes)"
+        missing = [row["id"] for row in database.execute(query) if run_id is None or row["id"] == run_id]
+    if not missing:
+        return
+    quote = current_price_quote()  # Network is bounded and outside the project transaction.
+    if not quote.get("catalog"):
+        return
+    quote["pinned_at"] = datetime.now(timezone.utc).isoformat()
+    with closing(open_store(project)) as database, database:
+        for identity in missing:
+            database.execute("INSERT OR IGNORE INTO cost_quotes VALUES (?,?)", (identity, json.dumps(quote)))
+
+
+def cost_rate_evidence(rows, usage, quote):
+    groups = {}
+    unresolved_sources = 0
+    statuses = {(c.get("worker_id"), c.get("thread_id"), c.get("turn_id")): c.get("status")
+                for c in usage.get("contributors", [])}
+    for row in rows:
+        if not row.get("response_id"):
+            unresolved_sources += 1
+            continue
+        estimate = pricing_module().estimate_response(row, quote["catalog"])
+        categories = estimate["categories"]
+        rates = {name: value["rate_per_million"] for name, value in categories.items()}
+        key = json.dumps([row.get("worker_id"), estimate["model"], estimate["context"], rates], sort_keys=True)
+        if key not in groups:
+            groups[key] = {"worker_id": row.get("worker_id"), "model": estimate["model"],
+                           "context": estimate["context"], "rates_per_million": rates,
+                           "response_count": 0, "partial_responses": 0, "unpriced_responses": 0,
+                           "pending_responses": 0, "reasons": [], "categories": {name: {
+                               "known_tokens": 0, "known_token_responses": 0, "unknown_token_responses": 0,
+                               "priced_responses": 0, "_amounts": []} for name in categories}}
+        group = groups[key]
+        group["response_count"] += 1
+        group["partial_responses"] += estimate["status"] == "partial"
+        group["unpriced_responses"] += estimate["status"] == "unavailable"
+        group["pending_responses"] += statuses.get((row.get("worker_id"), row.get("thread_id"), row.get("turn_id"))) == "pending"
+        group["reasons"] = list(dict.fromkeys(group["reasons"] + estimate["reasons"]))
+        for name, value in categories.items():
+            target = group["categories"][name]
+            if value["tokens"] is None:
+                target["unknown_token_responses"] += 1
+            else:
+                target["known_tokens"] += value["tokens"]
+                target["known_token_responses"] += 1
+            if value["usd"] is not None:
+                target["_amounts"].append(Decimal(value["usd"]))
+                target["priced_responses"] += 1
+    for group in groups.values():
+        amounts = []
+        for category in group["categories"].values():
+            values = category.pop("_amounts")
+            category["priced_subtotal_usd"] = format(pricing_module()._sum(values), "f") if values else None
+            if not category["known_token_responses"]:
+                category["known_tokens"] = None
+            amounts += values
+        group["priced_subtotal_usd"] = format(pricing_module()._sum(amounts), "f") if amounts else None
+    return {"currency": "USD", "unit_tokens": 1000000, "basis": "standard-api-equivalent",
+            "groups": list(groups.values()), "unresolved_sources": unresolved_sources}
+
+
+def cost_summary(project, run_id, usage, include_evidence=False):
+    try:
+        quote = read_cost_quote(project, run_id)
+        if quote is None:
+            return {"currency": "USD", "basis": "standard-api-equivalent", "status": "unavailable",
+                    "priced_subtotal_usd": None, "reasons": ["A validated rate snapshot has not been pinned yet"],
+                    "coverage": {"observed_responses": 0, "priced_responses": 0, "priced_categories": 0, "total_categories": 0},
+                    "workers": [], "quote": None}
+        rows = token_module().response_rows(project, run_id)
+        result = pricing_module().estimate_run(rows, usage, quote)
+        for item in [result, *result["workers"]]:
+            if item["priced_subtotal_usd"] is not None:
+                item["priced_subtotal_usd"] = format(Decimal(item["priced_subtotal_usd"]), "f")
+        if include_evidence:
+            result["rate_evidence"] = cost_rate_evidence(rows, usage, quote)
+        return result
+    except (OSError, ValueError, RuntimeError, AttributeError, sqlite3.Error) as error:
+        return {"currency": "USD", "basis": "standard-api-equivalent", "status": "unavailable",
+                "priced_subtotal_usd": None, "reasons": ["Cost evidence is unavailable: " + type(error).__name__],
+                "coverage": {"observed_responses": 0, "priced_responses": 0, "priced_categories": 0, "total_categories": 0},
+                "workers": [], "quote": None}
+
+
+def usage_summary(project, run_id, workers):
+    try:
+        return token_module().summary(project, run_id, expected_worker_ids=workers)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
+        return {"status": "unavailable", "totals": None, "last_sync_at": None,
+                "reasons": ["Usage data is unavailable: " + type(error).__name__], "contributors": [],
+                "review": {"signal": "insufficient-evidence", "tokens_since_checkpoint": None, "checkpoint": None}}
+
+
+def register_usage(project, run_id, worker_id, reason=None):
+    try:
+        return token_module().register(project, run_id, worker_id, reason=reason)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
+        # Reporting work must continue even when a shared turn cannot be claimed.
+        print(f"Token tracking unavailable for {worker_id}: {error}", file=sys.stderr)
+        return {"bound": False, "reason": str(error)}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, created REAL NOT NULL, closed REAL
@@ -53,6 +224,9 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE TABLE IF NOT EXISTS viewer (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     url TEXT NOT NULL, instance_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cost_quotes (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id), quote TEXT NOT NULL
 );
 """
 
@@ -288,14 +462,50 @@ def snapshot(project, run_id=None, now=None):
                             "started_at": iso(row["started"]), "updated_at": iso(row["updated"]),
                             "lease_remaining_ms": int(remaining * 1000) if working else 0,
                             "work_seconds": totals[row["worker_id"]]})
+    tokens = usage_summary(project, selected["id"], ["coordinator"] + [row["worker_id"] for row in assignments]) if selected else None
     return {"schema_version": 1, "project_id": hashlib.sha256(str(project).encode()).hexdigest()[:16],
             "project_name": project.name, "server_time": iso(now), "lease_seconds": LEASE_SECONDS,
-            "run": selected, "runs": runs, "workers": workers}
+            "run": selected, "runs": runs, "workers": workers,
+            "token_usage": tokens, "cost_usage": cost_summary(project, selected["id"], tokens) if selected else None}
 
 
 class WorkplaceServer(ThreadingHTTPServer):
     # Windows permits multiple listeners when SO_REUSEADDR is enabled.
     allow_reuse_address = False
+
+    def serve_forever(self, poll_interval=0.5):
+        if not hasattr(self, "project"):
+            return super().serve_forever(poll_interval)
+        stopped = threading.Event()
+
+        def collect_usage():
+            previous_error = None
+            while not stopped.is_set():
+                if not self.usage_ready.wait(0.1):
+                    continue
+                try:
+                    with closing(open_store(self.project)) as database:
+                        owner = database.execute("SELECT instance_id FROM viewer WHERE singleton=1").fetchone()
+                    if owner is None or owner["instance_id"] != self.instance_id:
+                        return  # A replacement owns collection; the old HTTP viewer may remain open.
+                    token_module().collect(self.project)
+                    pin_cost_quotes(self.project)
+                    previous_error = None
+                except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
+                    message = f"Token collection unavailable: {type(error).__name__}"
+                    if message != previous_error:
+                        print(message, file=sys.stderr)
+                    previous_error = message
+                stopped.wait(1)
+
+        collector = threading.Thread(target=collect_usage, name="dev-team-usage-" + self.instance_id, daemon=True)
+        self.usage_thread = collector
+        collector.start()
+        try:
+            super().serve_forever(poll_interval)
+        finally:
+            stopped.set()
+            collector.join(timeout=6)
 
 
 def make_server(project, port=0):
@@ -343,6 +553,8 @@ def make_server(project, port=0):
             pass
 
     server = WorkplaceServer(("127.0.0.1", port), Handler)
+    server.project = project
+    server.usage_ready = threading.Event()
     server.instance_id = instance_id
     return server
 
@@ -382,6 +594,7 @@ def acquire_viewer(project, port=0):
             # transaction so another launcher cannot mistake startup for death.
             database.execute("INSERT OR REPLACE INTO viewer VALUES (1,?,?)", (address, server.instance_id))
             database.commit()
+            server.usage_ready.set()
         except BaseException:
             if server.serve_thread.is_alive():
                 server.shutdown()
@@ -441,10 +654,28 @@ def main():
     begin = commands.add_parser("run-start", help="Create a task run")
     begin.add_argument("--title", required=True)
     begin.add_argument("--run")
+    begin.add_argument("--no-usage-bind", action="store_true", help="Leave caller usage unbound when this turn spans tasks")
     end = commands.add_parser("run-end", help="Finish a task run and sleep all its workers")
     end.add_argument("--run", required=True)
     state = commands.add_parser("state", help="Print the current office JSON")
     state.add_argument("--run")
+    bind = commands.add_parser("usage-bind", help="Bind a worker's actual Codex turn to this task")
+    bind.add_argument("--run", required=True)
+    bind.add_argument("--worker", default="coordinator")
+    bind.add_argument("--thread-id")
+    bind.add_argument("--turn-id")
+    bind.add_argument("--session")
+    bind.add_argument("--adapter", choices=("auto", "structured", "legacy"), default="auto")
+    sync = commands.add_parser("usage-sync", help="Collect registered usage records")
+    sync.add_argument("--run")
+    usage = commands.add_parser("usage", help="Read task token usage and coverage")
+    usage.add_argument("--run", required=True)
+    usage.add_argument("--review-packet", action="store_true")
+    checkpoint = commands.add_parser("usage-checkpoint", help="Record verified progress evidence for token review")
+    checkpoint.add_argument("--run", required=True)
+    checkpoint.add_argument("--outcome", choices=("progress", "no-progress", "blocked"), required=True)
+    checkpoint.add_argument("--evidence", required=True)
+    checkpoint.add_argument("--handbacks", type=int, default=0)
     for kind in ("start", "progress", "idle"):
         command = commands.add_parser(kind)
         command.add_argument("--run", required=True)
@@ -454,6 +685,7 @@ def main():
         command.add_argument("--message", required=kind != "idle", default="")
         if kind == "start":
             command.add_argument("--role", choices=ROLES, required=True)
+            command.add_argument("--no-usage-bind", action="store_true", help="Do not attribute a coordinator-relayed start to the caller")
         if kind == "idle":
             command.add_argument("--reason", choices=("finished", "waiting", "failed"), default="finished")
     serve = commands.add_parser("serve", help="Launch a local read-only workplace viewer")
@@ -467,14 +699,47 @@ def main():
             return serve_workplace(project, args.port, args.open, args.run)
         if args.command == "run-start":
             result = start_run(project, args.title, args.run)
+            register_usage(project, result["run_id"], "coordinator",
+                           "Caller usage binding deliberately skipped for a mixed-task turn" if args.no_usage_bind else None)
+            try:
+                pin_cost_quotes(project, result["run_id"])
+            except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
+                print(f"Cost estimate remains unavailable: {type(error).__name__}", file=sys.stderr)
         elif args.command == "run-end":
             result = finish_run(project, args.run)
+            try:
+                token_module().collect(project)
+            except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
+                print(f"Final usage remains pending: {type(error).__name__}", file=sys.stderr)
         elif args.command == "state":
             result = snapshot(project, args.run)
+        elif args.command.startswith("usage"):
+            if args.run:
+                snapshot(project, args.run)  # Reject unknown task IDs before recording usage.
+            tokens = token_module()
+            if args.command == "usage-bind":
+                result = tokens.register(project, args.run, args.worker, args.thread_id, args.turn_id, args.session, args.adapter)
+            elif args.command == "usage-sync":
+                result = tokens.collect(project)
+                pin_cost_quotes(project, args.run)
+                if args.run:
+                    result = usage_summary(project, args.run, expected_token_workers(project, args.run))
+            elif args.command == "usage-checkpoint":
+                tokens.collect(project)
+                result = tokens.checkpoint(project, args.run, args.outcome, args.evidence, args.handbacks,
+                                           expected_worker_ids=expected_token_workers(project, args.run))
+            elif args.review_packet:
+                result = tokens.review_packet(project, args.run, expected_worker_ids=expected_token_workers(project, args.run))
+                result["cost_usage"] = cost_summary(project, args.run, result["usage"], include_evidence=True)
+            else:
+                result = usage_summary(project, args.run, expected_token_workers(project, args.run))
         else:
             result = report(project, args.run, args.worker, args.assignment, args.command,
                             args.message, getattr(args, "role", None), args.event_id,
                             getattr(args, "reason", "finished"))
+            if result.get("applied") and args.command == "start":
+                register_usage(project, args.run, args.worker,
+                               "Relayed start has no verified subject usage identity" if args.no_usage_bind else None)
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as error:

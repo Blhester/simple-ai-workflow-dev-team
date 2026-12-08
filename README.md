@@ -65,7 +65,26 @@ On macOS or Linux, run the following.
 python3 "$HOME/.agents/skills/dev-team/scripts/workplace.py" --project . serve --open
 ```
 
-The server binds to loopback and prints its URL. Keep the command running while viewing. It serves bundled assets with no external service or browser dependencies. The activity database lives in your project's `.dev-team/` directory, which should be locally ignored by Git. Different projects and task runs have separate activity. Multiple simultaneous workers sharing a role get their own desks. See the installed skill's `references/workplace.md` for reporting commands and lifecycle semantics.
+The server binds to loopback and prints its URL. Keep the command running while viewing. Its bundled viewer assets require no external service or browser dependencies; obtaining current price quotes uses the official HTTPS source described below. The activity database lives in your project's `.dev-team/` directory, which should be locally ignored by Git. Different projects and task runs have separate activity. Multiple simultaneous workers sharing a role get their own desks. See the installed skill's `references/workplace.md` for reporting commands and lifecycle semantics.
+
+## Task tokens and dollar estimates
+
+The workplace shows a primary **Standard API-equivalent USD estimate** for the selected task and a negative-dollar estimate below each actual worker. These estimate model-token usage using published Standard API rates; they do not report or allocate your ChatGPT/Codex subscription charge. Tokens remain visible as observed total, input, output and cached input. Cached input is reused context already included in input tokens, and reasoning is already included in output. Partial, pending and unavailable contributions stay explicit; unknown usage or rates are never replaced with zero.
+
+The helper binds an actual coordinator turn at `run-start` and an actual executing worker turn at an accepted `start`. Each thread/turn has one owner across projects in that Codex home. Structured usage is filtered by both identities and deduplicated by response ID. Legacy cumulative records provide conservative partial samples. Use `run-start --no-usage-bind` when a coordinator turn spans tasks, and `start --no-usage-bind` for coordinator-relayed starts. Progress and idle never bind their caller. Leave uncertain identities unknown; a report's worker name is not proof of the caller's usage identity.
+
+From the application project, substitute the installed script path for `WORKPLACE_SCRIPT` (use `python` in PowerShell):
+
+```sh
+python3 WORKPLACE_SCRIPT --project . usage-sync --run RUN_ID
+python3 WORKPLACE_SCRIPT --project . usage --run RUN_ID --review-packet
+```
+
+The viewer's background collector imports usage; state/API reads use persisted evidence. Final records can arrive after worker idle or run closure, so reconcile again before calling totals final. The coordinator records verified outcomes with `usage-checkpoint --run RUN_ID --outcome progress|no-progress|blocked --evidence TEXT --handbacks N` and sends the review packet with acceptance results and grouped handback evidence to the Evaluation Engineer and Process Reviewer. Positive attributable consumption growth plus documented no-progress evidence flags review-needed. Consumption alone establishes neither waste nor a defect, and introduces no budget or automatic stop.
+
+Pricing uses each actual response model and applicable input-context tier, disjoint ordinary-input/cached-read/cache-write/output categories, and a full validated catalog pinned per run. The helper obtains rates from [official Standard API pricing](https://developers.openai.com/api/docs/pricing.md), attempts a bounded refresh at most once per UTC day when obtaining a quote, and labels stale validated fallback rates. Existing quotes are not automatically repriced. Reviewer exports include applied rates and known category subtotals with unresolved portions. See the [token usage and pricing guide](.agents/skills/dev-team/references/token-usage.md) for binding, source support, calculations, review commands and limitations.
+
+Activity, timing and per-run catalog quotes stay in the project database. Usage ownership, counters, models, response identities and collection cursors live separately at `<CODEX_HOME>/dev-team/token-usage.sqlite3`, with `~/.codex` as the default home. Raw prompts and raw session text are not retained there. Retain both stores to retain both histories; moving only a project does not move the device's usage ledger. Pricing refresh uses bounded HTTPS; the viewer assets and usage collection remain local.
 
 ## Updating and moving devices
 
@@ -73,7 +92,7 @@ Pull validated team changes into the checkout and rerun the installer. Reinstall
 
 To adopt the Documentation Specialist in an existing installation, rerun the same installer command and start a fresh Codex chat. Installation updates the role files and workflow; active agents may retain cached instructions, so installation alone does not establish their uptake. Launch the updated installed workplace helper to select a compatible viewer.
 
-For timing counters on Linux or macOS, update the checkout and reinstall, then launch the updated installed helper from the application project. For a downloaded copy, replace the checkout with the updated copy, including hidden directories, before running the installer and skip `git pull` below. With the default installation location, use the following, substituting your paths and an existing run ID.
+For timing, token usage and dollar estimates on Linux or macOS, update the checkout and reinstall, then launch the updated installed helper from the application project. For a downloaded copy, replace the checkout with the updated copy, including hidden directories, before running the installer and skip `git pull` below. With the default installation location, use the following, substituting your paths and an existing run ID.
 
 ```sh
 cd /path/to/simple-ai-workflow-dev-team
@@ -83,9 +102,9 @@ cd /path/to/application-project
 python3 "$HOME/.agents/skills/dev-team/scripts/workplace.py" --project . serve --run RUN_ID --open
 ```
 
-If the run ID is unknown, omit `--run RUN_ID` and use the viewer's run picker. For a custom installation home, use that home's installed helper path. Pulling the checkout alone does not update the installed helper. The updated launcher checks the running backend's loaded revision and automatically starts a compatible server on a new default port when the registered viewer is incompatible, including older servers without a revision. A manual stop/restart is not required for this replacement. Open the newly printed URL if automatic opening is unavailable; an old tab is not automatically moved to the new server. The old process remains running and may be stopped separately. Retained activity and completed timings remain in the same project database. Existing reporting commands need no new options; complete older histories can supply timing, while missing evidence is not reconstructed as work.
+If the run ID is unknown, omit `--run RUN_ID` and use the viewer's run picker. For a custom installation home, use that home's installed helper path. Pulling the checkout alone does not update the installed helper. The updated launcher checks the running backend's loaded revision and automatically starts a compatible server on a new default port when the registered viewer is incompatible, including older servers without a revision. A manual stop/restart is not required for this replacement. Open the newly printed URL if automatic opening is unavailable; an old tab is not automatically moved to the new server. The old process remains running and may be stopped separately. Retained activity and completed timings remain in the same project database. Timing uses the existing reporting commands; token binding adds the relay and mixed-turn opt-outs described above. Complete older histories can supply timing, while missing evidence is not reconstructed as work.
 
-An older server may still show activity while omitting timing fields. Check the new URL's `/api/health` for `backend_revision`, and `/api/state?run=RUN_ID` for `run.elapsed_seconds`, `run.agent_work_seconds` and each worker's `work_seconds`. The revision identifies loaded backend code, not merely files updated on disk. See the [workplace troubleshooting guide](.agents/skills/dev-team/references/workplace.md#updating-and-diagnosing-an-older-viewer) for details.
+An older server may still show activity while omitting newer fields. Check the new URL's `/api/health` for `backend_revision`, and `/api/state?run=RUN_ID` for `run.elapsed_seconds`, `run.agent_work_seconds`, each worker's `work_seconds`, and top-level `token_usage` and `cost_usage`. The revision fingerprints the loaded workplace helper, token module, pricing module and bundled catalog; updating files does not change an existing process's identity. A replaced managed collector stops importing even though its old HTTP process can remain open. See the [workplace troubleshooting guide](.agents/skills/dev-team/references/workplace.md#updating-and-diagnosing-an-older-viewer) for details. Start a fresh Codex chat to load updated review instructions.
 
 The generated `installation.json` beside the installed skill records this computer's source checkout, Codex home, and skill directory. The Process Reviewer uses this local record to find the editable source. If you move the checkout, rerun the installer from its new location. Install separately on each computer so each record points to its own checkout. Keep the checkout available for later role rewrites.
 
