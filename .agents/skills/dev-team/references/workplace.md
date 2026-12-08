@@ -50,3 +50,33 @@ python WORKPLACE_SCRIPT --project . state --run RUN_ID
 ## Meaning of the display
 
 Only a currently working worker with a valid activity lease has a lit computer, typing movement, and a speech bubble. Unused, finished, waiting, failed, expired, and disconnected workers have dark computers, no bubbles, and Zz. Their small status labels distinguish those reasons. Worker timestamps describe their reports, not page refreshes. Eight role stations remain visible, including the Documentation Specialist, and simultaneous workers sharing a role get separate desks. This is explicit reported activity, not inspection of internal reasoning or CPU usage. Role instructions and coordinator lifecycle cleanup provide the integration.
+
+## Feature and individual agent timing
+
+The selected run displays **Elapsed time** and **Combined agent time** above the office. Each worker's desk displays **Agent time**. Use the run picker, or open a run-specific URL, to review a completed feature. No additional reporting commands or timing options are required.
+
+- **Elapsed time** starts at run creation and ends at its first `run-end`, including waiting and idle periods. It continues to the current server snapshot while the run is open. Repeating `run-end` does not change its finish time.
+- **Agent time** accumulates accepted reported-active intervals across every assignment for that worker in the selected run. Each accepted start or progress report contributes until the earliest of the next accepted event for that worker, its 120-second lease expiry, run closure or snapshot time. A superseding assignment ends the prior interval; one worker is not counted twice. Waiting, finished/failed periods and gaps after expiry are excluded. A later progress report begins counting again from its own recorded time, without filling the expired gap. Resuming after idle requires a new assignment as described above.
+- **Combined agent time** sums the individual worker totals. Parallel workers count separately, including workers sharing a role, so this total can exceed elapsed time. Unassigned role stations contribute zero; a run with no workers has zero combined agent time. Worker IDs identify the totals across assignments, so supply distinct IDs for distinct agents.
+
+For example, a run lasting 10 minutes with worker A active for 3 minutes and worker B active for 4 minutes shows 10 minutes elapsed, 7 minutes combined, A at 3 minutes and B at 4 minutes. Overlapping work does not reduce the combined total. These counters measure reported activity, not internal reasoning, CPU usage or billing.
+
+Timing is derived from accepted events retained in the project's SQLite store. Finished totals stop at closure and remain fixed across polling, page reloads, server restarts and switching runs, provided that store is retained. Duplicate reports and repeated starts for an existing assignment do not add intervals or renew leases; repeated closure does not extend the run. Reports rejected as superseded do not add time. Each run's history and totals remain separate.
+
+The viewer displays authoritative server values polled around once per second. It does not extrapolate counters between responses. Durations use hours, minutes and seconds as needed, with fractional seconds floored only for display; individually displayed rounded values may therefore differ from the displayed combined sum. On disconnection, last-confirmed counters freeze with a disconnected note while monitors and bubbles become inactive. This changes presentation, not the server's report history: server accounting continues to follow accepted reports and leases. Selecting another run clears the previous totals while the new run loads.
+
+Detectably incomplete or inconsistent reporting history, such as a missing start, required idle or latest report, yields `Unavailable` for that worker and the combined total. Other workers' known values and elapsed time remain available. An unused station's `0s` is distinct from missing evidence. Retained complete histories from before this feature can be used; missing historical work is not inferred from assignment rows alone.
+
+After updating the installed skill, restart the running workplace server and reload the viewer to load timing support. A compatible schema-1 server that omits timing fields continues to show activity, but missing counters display `Unavailable` with a restart notice. Restarting cannot recover missing reporting history.
+
+### State output
+
+The existing `state --run RUN_ID` command and `/api/state?run=RUN_ID` response include these additive fields for the selected run:
+
+| Location | Fields | Meaning |
+| --- | --- | --- |
+| `run` | `created_at`, `finished_at` | ISO timestamps; `finished_at` is null while the run is open. |
+| `run` | `elapsed_seconds`, `agent_work_seconds` | Elapsed and combined agent time in nonnegative seconds. Combined time is null when any worker's history is detectably incomplete. |
+| Each `workers[]` entry | `work_seconds` | This worker's accumulated seconds in the run; zero for unused role stations, null for detectably incomplete history. |
+
+Numeric counters retain fractional precision in state output. `runs[]` remains picker metadata containing IDs, titles and statuses; timing belongs to the selected `run` and its `workers`. With no run, `run` is null and feature totals are hidden. Consumers should distinguish null or absent timing from a known zero.

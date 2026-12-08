@@ -18,6 +18,10 @@
   const runTitle = document.getElementById('run-title');
   const runPicker = document.getElementById('run-picker');
   const runSelect = document.getElementById('run-select');
+  const runTiming = document.getElementById('run-timing');
+  const elapsedTime = document.getElementById('elapsed-time');
+  const combinedTime = document.getElementById('combined-agent-time');
+  const timingNote = document.getElementById('timing-note');
   const connection = document.getElementById('connection');
   const emptyState = document.getElementById('empty-state');
   const stations = new Map();
@@ -58,14 +62,16 @@
     const role = element('div', 'role', roleNames.get(worker.role));
     const name = element('div', 'worker-name');
     const status = element('div', 'worker-status');
+    const workTime = element('div', 'work-time');
+    workTime.title = 'Reported active time across this worker’s assignments in the selected feature.';
     const reported = element('div', 'report-time');
-    station.append(bubbleSpace, actor, role, name, status, reported);
-    return { station, bubble, copy, role, name, status, reported, reportedValue: undefined };
+    station.append(bubbleSpace, actor, role, name, status, workTime, reported);
+    return { station, bubble, copy, role, name, status, workTime, reported, reportedValue: undefined };
   }
 
   function fallback(role) {
     return { worker_id: null, role, display_name: '', state: 'idle', idle_reason: 'never_started',
-      activity: null, started_at: null, updated_at: null, lease_remaining_ms: 0 };
+      activity: null, started_at: null, updated_at: null, lease_remaining_ms: 0, work_seconds: 0 };
   }
 
   function workersToDisplay() {
@@ -92,6 +98,7 @@
   }
 
   function render() {
+    renderTiming();
     const elapsed = Math.max(0, performance.now() - receivedAt);
     const workers = workersToDisplay();
     const present = new Set();
@@ -132,6 +139,7 @@
         view.status.textContent = reasons[worker.idle_reason] || (snapshot && snapshot.run && !runWorking ? 'Run finished' : 'Asleep');
       }
       reportedTimestamp(view, worker.updated_at);
+      view.workTime.textContent = 'Agent time: ' + formatDuration(worker.work_seconds);
     });
     for (const [key, view] of stations) {
       if (!present.has(key)) { view.station.remove(); stations.delete(key); }
@@ -152,11 +160,45 @@
     return value === null || (typeof value === 'string' && Number.isFinite(Date.parse(value)));
   }
 
+  function validDuration(value) {
+    return value === undefined || value === null || (Number.isFinite(value) && value >= 0);
+  }
+
+  function formatDuration(value) {
+    if (value === undefined || value === null || !validDuration(value)) return 'Unavailable';
+    const seconds = Math.floor(value);
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor(seconds % 3600 / 60);
+    const remainder = seconds % 60;
+    return (hours ? hours + 'h ' : '') + (hours || minutes ? minutes + 'm ' : '') + remainder + 's';
+  }
+
+  function renderTiming() {
+    const run = snapshot && snapshot.run;
+    runTiming.hidden = !run;
+    elapsedTime.textContent = formatDuration(run && run.elapsed_seconds);
+    combinedTime.textContent = formatDuration(run && run.agent_work_seconds);
+    runTiming.dataset.state = connected ? 'current' : 'stale';
+    if (!run) { timingNote.textContent = ''; return; }
+    const oldServer = run.elapsed_seconds === undefined || run.agent_work_seconds === undefined ||
+      snapshot.workers.some(worker => worker.work_seconds === undefined);
+    let note = 'Agent time adds reported active work across workers; parallel work counts separately.';
+    if (oldServer) note = 'Timing unavailable. Restart the workplace viewer after updating.';
+    else if (run.elapsed_seconds === null || run.agent_work_seconds === null ||
+      snapshot.workers.some(worker => worker.work_seconds === null)) {
+      note = 'Some timing is unavailable because reporting history is incomplete.';
+    }
+    timingNote.textContent = (!connected ? 'Last confirmed times · disconnected. ' : '') + note;
+  }
+
   function validate(data) {
     if (!data || data.schema_version !== 1 || typeof data.project_name !== 'string' ||
         !Array.isArray(data.runs) || !Array.isArray(data.workers) ||
         !(data.run === null || (data.run && typeof data.run.id === 'string' && typeof data.run.title === 'string' &&
           ['working', 'finished'].includes(data.run.status)))) throw new Error('Invalid workplace state');
+    if (data.run && (!validDuration(data.run.elapsed_seconds) || !validDuration(data.run.agent_work_seconds))) {
+      throw new Error('Invalid run timing');
+    }
     const ids = new Set();
     for (const worker of data.workers) {
       if (!worker || typeof worker.worker_id !== 'string' || !worker.worker_id || ids.has(worker.worker_id) ||
@@ -165,6 +207,7 @@
           ![null, 'never_started', 'finished', 'waiting', 'failed', 'expired', 'run_closed'].includes(worker.idle_reason) ||
           !(worker.activity === null || typeof worker.activity === 'string') ||
           !validTimestamp(worker.started_at) || !validTimestamp(worker.updated_at) ||
+          !validDuration(worker.work_seconds) ||
           !Number.isFinite(worker.lease_remaining_ms)) throw new Error('Invalid worker state');
       ids.add(worker.worker_id);
     }
@@ -179,8 +222,11 @@
     projectName.textContent = snapshot.project_name;
     document.title = snapshot.project_name + ' · Dev team workplace';
     runTitle.textContent = snapshot.run ? snapshot.run.title : 'Waiting for a run';
-    const available = snapshot.runs.slice();
-    if (snapshot.run && !available.some(run => run.id === snapshot.run.id)) available.push(snapshot.run);
+    const available = snapshot.runs.map(({ id, title, status }) => ({ id, title, status }));
+    if (snapshot.run && !available.some(run => run.id === snapshot.run.id)) {
+      const { id, title, status } = snapshot.run;
+      available.push({ id, title, status });
+    }
     const signature = JSON.stringify(available);
     if (runSelect.dataset.signature !== signature) {
       runSelect.replaceChildren(...available.map(run => {

@@ -21,6 +21,13 @@
         <select id="run-select"></select>
       </div>
     </header>
+    <section id="run-timing" class="run-timing" aria-label="Feature timing" hidden>
+      <dl class="timing-totals">
+        <div><dt>Elapsed time</dt><dd id="elapsed-time">Unavailable</dd></div>
+        <div><dt>Combined agent time</dt><dd id="combined-agent-time">Unavailable</dd></div>
+      </dl>
+      <p id="timing-note" class="timing-note"></p>
+    </section>
     <div class="office-notice">
       <span id="connection" class="connection" role="status" aria-live="polite">Connecting to the local workplace…</span>
       <span id="empty-state" hidden>No runs yet. Desks wake when workers report activity.</span>

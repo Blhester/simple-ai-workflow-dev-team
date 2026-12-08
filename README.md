@@ -47,6 +47,12 @@ Invoking `$dev-team` automatically opens the workplace in a right-side Codex app
 
 Each role reports actual starts, progress and stops. The coordinator also shares the local URL and closes assignments when agents return or wait for your input. Reports expire after 120 seconds without a fresh real observation. The page checks for updates around once per second. This shows reported work, rather than agent internals.
 
+The selected feature shows **Elapsed time** from run creation to its first closure, including waiting and idle periods, and **Combined agent time**, the sum of all individual workers' reported active time in that run. Each worker's desk shows **Agent time** accumulated across its assignments, separately from other workers with the same role. Parallel work counts separately and can make combined agent time exceed elapsed time. For example, a 10-minute feature with A active for 3 minutes and B for 4 minutes shows 7 minutes combined, even when some work overlaps.
+
+Worker time follows accepted start/progress reports until the next accepted report for that worker, 120-second lease expiry, run closure or the current snapshot, whichever comes first. Waiting, finished/failed periods and expired gaps do not count. A new assignment for the same worker ends its previous interval without double counting. These are measures of reported activity, not internal reasoning time, CPU use or billing.
+
+Completed totals stay fixed across polling, reloads, workplace server restarts and run selection while the project's activity database is retained. Counters use confirmed server snapshots without advancing between polls; the display floors durations to whole seconds. When disconnected, the viewer freezes the last confirmed times and labels them stale while desks sleep; this does not record server-side idle. Unused role stations show zero. Detectably incomplete reporting history shows `Unavailable` for the affected worker and combined total, preserving known individual values and elapsed time. See the [workplace guide](.agents/skills/dev-team/references/workplace.md) for accounting and API details.
+
 To open a viewer yourself, use the installed script from your application's directory. On Windows with the default installation location, run the following in PowerShell.
 
 ```powershell
@@ -66,6 +72,8 @@ The server binds to loopback and prints its URL. Keep the command running while 
 Pull validated team changes into the checkout and rerun the installer. Reinstallation verifies files and backs up changed destinations. Identical installations produce no new backup. Existing files at managed team destinations are replaced after backup. The installation record tracks owned files. Files retired from the source are backed up and removed when their installed contents still match the previous inventory. Locally modified retired files are preserved and reported. Other agents and skills are preserved.
 
 To adopt the Documentation Specialist in an existing installation, rerun the same installer command and start a fresh Codex chat. Installation updates the role files and workflow; active agents may retain cached instructions, so installation alone does not establish their uptake. Restart a running workplace server after updating its bundled role roster.
+
+For timing counters, rerun the installer to update the bundled workplace and restart its running server, then reload the viewer. Older servers that omit timing fields remain usable for activity display but show `Unavailable` timing with a restart notice. Existing reporting commands need no new options; retained complete event histories can supply timing for older runs, while missing evidence is not reconstructed as work.
 
 The generated `installation.json` beside the installed skill records this computer's source checkout, Codex home, and skill directory. The Process Reviewer uses this local record to find the editable source. If you move the checkout, rerun the installer from its new location. Install separately on each computer so each record points to its own checkout. Keep the checkout available for later role rewrites.
 

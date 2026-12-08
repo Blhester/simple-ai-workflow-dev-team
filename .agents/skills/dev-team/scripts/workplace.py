@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 from pathlib import Path
 import sqlite3
 import sys
@@ -178,20 +179,89 @@ def finish_run(project, run_id):
     return {"run_id": run_id, "status": "finished"}
 
 
+def work_totals(assignments, events, created, until):
+    """Replay accepted reports, excluding expired gaps and superseded work."""
+    histories = {row["worker_id"]: [] for row in assignments}
+    for event in events:
+        histories.setdefault(event["worker_id"], []).append(event)
+    totals = {}
+    for worker_id, history in histories.items():
+        owned = {row["assignment_id"]: row for row in assignments if row["worker_id"] == worker_id}
+        starts = set()
+        idles = set()
+        latest = {}
+        current = None
+        live = False
+        previous_time = -math.inf
+        valid = bool(owned)
+        total = 0
+        for index, event in enumerate(history):
+            identity, kind, occurred = event["assignment_id"], event["kind"], event["occurred"]
+            if identity not in owned or not math.isfinite(occurred) or occurred < previous_time:
+                valid = False
+                break
+            previous_time = occurred
+            latest[identity] = occurred
+            if kind == "start":
+                if identity in starts or occurred != owned[identity]["started"]:
+                    valid = False
+                    break
+                starts.add(identity)
+                current, live = identity, True
+            elif kind in {"progress", "idle"}:
+                if identity != current or not live:
+                    valid = False
+                    break
+                if kind == "idle":
+                    idles.add(identity)
+                    live = False
+            else:
+                valid = False
+                break
+            if kind in {"start", "progress"}:
+                next_time = history[index + 1]["occurred"] if index + 1 < len(history) else until
+                end = min(until, occurred + LEASE_SECONDS, next_time)
+                total += max(0, end - max(created, occurred))
+        # Historical assignment rows alone do not establish when work occurred.
+        # A missing final idle or last report also makes that worker incomplete.
+        for identity, row in owned.items():
+            if identity not in starts or (row["status"] in {"finished", "waiting", "failed"} and identity not in idles):
+                valid = False
+            if row["status"] != "run_closed" and latest.get(identity) != row["updated"]:
+                valid = False
+        totals[worker_id] = total if valid else None
+    return totals
+
+
 def snapshot(project, run_id=None, now=None):
     now = time.time() if now is None else now
-    with closing(open_store(project)) as database:
+    with closing(open_store(project)) as database, database:
+        database.execute("BEGIN")
         rows = database.execute("SELECT * FROM runs ORDER BY created DESC,id DESC").fetchall()
         runs = [{"id": row["id"], "title": row["title"], "status": "finished" if row["closed"] is not None else "working"} for row in rows]
-        selected = next((run for run in runs if run["id"] == run_id), None) if run_id else next(iter(runs), None)
-        if run_id and selected is None:
+        selected_row = next((row for row in rows if row["id"] == run_id), None) if run_id else next(iter(rows), None)
+        if run_id and selected_row is None:
             raise ValueError("Unknown run ID")
         assignments = []
-        if selected:
-            assignments = database.execute(
-                "SELECT * FROM assignments WHERE id IN (SELECT MAX(id) FROM assignments WHERE run_id=? GROUP BY worker_id) ORDER BY id",
-                (selected["id"],),
+        history = []
+        events = []
+        if selected_row:
+            history = database.execute("SELECT * FROM assignments WHERE run_id=? ORDER BY id", (selected_row["id"],)).fetchall()
+            latest = {row["worker_id"]: row for row in history}
+            assignments = sorted(latest.values(), key=lambda row: row["id"])
+            events = database.execute(
+                "SELECT * FROM events WHERE run_id=? ORDER BY rowid", (selected_row["id"],),
             ).fetchall()
+    selected = None
+    totals = {}
+    if selected_row:
+        end = selected_row["closed"] if selected_row["closed"] is not None else now
+        totals = work_totals(history, events, selected_row["created"], end)
+        selected = {"id": selected_row["id"], "title": selected_row["title"],
+                    "status": "finished" if selected_row["closed"] is not None else "working",
+                    "created_at": iso(selected_row["created"]), "finished_at": iso(selected_row["closed"]),
+                    "elapsed_seconds": max(0, end - selected_row["created"]),
+                    "agent_work_seconds": None if any(value is None for value in totals.values()) else sum(totals.values())}
     workers = []
     occupied_ids = {row["worker_id"] for row in assignments}
     for role, label in ROLES.items():
@@ -203,7 +273,7 @@ def snapshot(project, run_id=None, now=None):
             occupied_ids.add(placeholder_id)
             workers.append({"worker_id": placeholder_id, "role": role, "display_name": label,
                             "state": "idle", "idle_reason": "never_started", "activity": None,
-                            "started_at": None, "updated_at": None, "lease_remaining_ms": 0})
+                            "started_at": None, "updated_at": None, "lease_remaining_ms": 0, "work_seconds": 0})
         for number, row in enumerate(instances, 1):
             remaining = max(0, (row["expires"] or 0) - now)
             working = row["status"] == "working" and remaining > 0 and selected["status"] == "working"
@@ -213,7 +283,8 @@ def snapshot(project, run_id=None, now=None):
                             "idle_reason": None if working else ("expired" if row["status"] == "working" else row["status"]),
                             "activity": row["activity"] if working else None,
                             "started_at": iso(row["started"]), "updated_at": iso(row["updated"]),
-                            "lease_remaining_ms": int(remaining * 1000) if working else 0})
+                            "lease_remaining_ms": int(remaining * 1000) if working else 0,
+                            "work_seconds": totals[row["worker_id"]]})
     return {"schema_version": 1, "project_id": hashlib.sha256(str(project).encode()).hexdigest()[:16],
             "project_name": project.name, "server_time": iso(now), "lease_seconds": LEASE_SECONDS,
             "run": selected, "runs": runs, "workers": workers}

@@ -158,6 +158,11 @@ const timestamp = '2026-12-08T16:00:00Z';
 const nextTimestamp = '2026-12-08T16:01:00Z';
 const currentRun = { id: 'run-one', title: 'Actual task', status: 'working' };
 
+function timedRun(overrides = {}) {
+  return { ...currentRun, created_at: timestamp, finished_at: null,
+    elapsed_seconds: 600, agent_work_seconds: 420, ...overrides };
+}
+
 function worker(id = 'worker-one', overrides = {}) {
   return {
     worker_id: id, role: 'dev-team-qa', display_name: id,
@@ -362,4 +367,155 @@ test('duplicate worker identities fail closed instead of merging desks', async (
   assertAsleep(desk);
   assert.equal(viewer.get('connection').dataset.connected, 'false');
   assert.equal(viewer.desks.filter(node => node.dataset.workerId === 'worker-one').length, 1);
+});
+
+test('feature totals and separate same-role worker times show authoritative reported durations', async () => {
+  const viewer = createViewer();
+  await viewer.poll(state([
+    worker('qa-one', { work_seconds: 180 }),
+    worker('qa-two', { work_seconds: 240 })
+  ], { run: timedRun() }));
+  assert.equal(viewer.get('run-timing').hidden, false);
+  assert.equal(viewer.get('elapsed-time').textContent, '10m 0s');
+  assert.equal(viewer.get('combined-agent-time').textContent, '7m 0s');
+  assert.equal(part(viewer.desk('qa-one'), 'work-time').textContent, 'Agent time: 3m 0s');
+  assert.equal(part(viewer.desk('qa-two'), 'work-time').textContent, 'Agent time: 4m 0s');
+  assert.match(viewer.get('timing-note').textContent, /parallel work counts separately/);
+  viewer.advanceLocalClock(10000);
+  assert.equal(viewer.get('elapsed-time').textContent, '10m 0s');
+  assert.equal(part(viewer.desk('qa-one'), 'work-time').textContent, 'Agent time: 3m 0s');
+  const pickerOption = viewer.get('run-select').children[0];
+  await viewer.poll(state([worker('qa-one', { work_seconds: 181 })], {
+    run: timedRun({ elapsed_seconds: 601, agent_work_seconds: 421 })
+  }));
+  assert.equal(viewer.get('elapsed-time').textContent, '10m 1s');
+  assert.equal(viewer.get('combined-agent-time').textContent, '7m 1s');
+  assert.equal(part(viewer.desk('qa-one'), 'work-time').textContent, 'Agent time: 3m 1s');
+  assert.equal(viewer.get('run-select').children[0], pickerOption);
+});
+
+test('completed timing stays visible and unchanged through local time, polling and a page reload', async () => {
+  const run = timedRun({ status: 'finished', finished_at: nextTimestamp,
+    elapsed_seconds: 3607.9, agent_work_seconds: 7212.2 });
+  const data = state([worker('qa-one', { state: 'idle', idle_reason: 'finished',
+    activity: null, lease_remaining_ms: 0, work_seconds: 7212.2 })], { run });
+  const viewer = createViewer();
+  await viewer.poll(data);
+  assert.equal(viewer.get('elapsed-time').textContent, '1h 0m 7s');
+  assert.equal(viewer.get('combined-agent-time').textContent, '2h 0m 12s');
+  assert.equal(part(viewer.desk('qa-one'), 'work-time').textContent, 'Agent time: 2h 0m 12s');
+  assertAsleep(viewer.desk('qa-one'));
+  viewer.advanceLocalClock(7200000);
+  await viewer.poll(data);
+  assert.equal(viewer.get('elapsed-time').textContent, '1h 0m 7s');
+  const reloaded = createViewer('?run=run-one');
+  await reloaded.poll(data);
+  assert.equal(reloaded.get('run-timing').hidden, false);
+  assert.equal(reloaded.get('combined-agent-time').textContent, '2h 0m 12s');
+  assert.equal(part(reloaded.desk('qa-one'), 'work-time').textContent, 'Agent time: 2h 0m 12s');
+});
+
+test('disconnection freezes all confirmed timing and identifies it as stale until a fresh response', async () => {
+  const viewer = createViewer();
+  await viewer.poll(state([worker('qa-one', { work_seconds: 120 })], { run: timedRun() }));
+  await viewer.poll(new Error('Offline'));
+  viewer.advanceLocalClock(60000);
+  assert.equal(viewer.get('elapsed-time').textContent, '10m 0s');
+  assert.equal(viewer.get('combined-agent-time').textContent, '7m 0s');
+  assert.equal(part(viewer.desk('qa-one'), 'work-time').textContent, 'Agent time: 2m 0s');
+  assert.equal(viewer.get('run-timing').dataset.state, 'stale');
+  assert.match(viewer.get('timing-note').textContent, /Last confirmed times · disconnected/);
+  assertAsleep(viewer.desk('qa-one'));
+  await viewer.poll(state([worker('qa-one', { work_seconds: 180 })], {
+    run: timedRun({ elapsed_seconds: 660, agent_work_seconds: 480 })
+  }));
+  assert.equal(viewer.get('elapsed-time').textContent, '11m 0s');
+  assert.equal(viewer.get('run-timing').dataset.state, 'current');
+  assert.doesNotMatch(viewer.get('timing-note').textContent, /disconnected/);
+  viewer.goOffline();
+  assert.equal(viewer.get('elapsed-time').textContent, '11m 0s');
+  assert.match(viewer.get('timing-note').textContent, /Last confirmed/);
+});
+
+test('changing selected runs clears old totals and worker times before loading independent values', async () => {
+  const viewer = createViewer();
+  await viewer.poll(state([worker('shared-worker', { work_seconds: 180 })], { run: timedRun() }));
+  const select = viewer.get('run-select');
+  select.value = 'run-two';
+  select.dispatch('change');
+  assert.equal(viewer.get('run-timing').hidden, true);
+  assert.equal(viewer.get('elapsed-time').textContent, 'Unavailable');
+  assert.equal(viewer.get('combined-agent-time').textContent, 'Unavailable');
+  assert.equal(viewer.desks.some(desk => desk.dataset.workerId === 'shared-worker'), false);
+  await viewer.poll(state([worker('shared-worker', { work_seconds: 2 })], {
+    run: timedRun({ id: 'run-two', title: 'Different feature', elapsed_seconds: 3, agent_work_seconds: 2 })
+  }));
+  assert.equal(viewer.get('elapsed-time').textContent, '3s');
+  assert.equal(viewer.get('combined-agent-time').textContent, '2s');
+  assert.equal(part(viewer.desk('shared-worker'), 'work-time').textContent, 'Agent time: 2s');
+  assert.equal(viewer.requests.at(-1).url, '/api/state?run=run-two');
+});
+
+test('old servers and incomplete histories show unavailable timing without hiding real activity', async () => {
+  const viewer = createViewer();
+  await viewer.poll(state([worker()]));
+  assert.equal(viewer.get('elapsed-time').textContent, 'Unavailable');
+  assert.equal(viewer.get('combined-agent-time').textContent, 'Unavailable');
+  assert.equal(part(viewer.desk('worker-one'), 'work-time').textContent, 'Agent time: Unavailable');
+  assert.match(viewer.get('timing-note').textContent, /Restart the workplace viewer/);
+  assert.equal(viewer.desk('worker-one').dataset.state, 'working');
+  await viewer.poll(state([worker('worker-one', { work_seconds: null })], {
+    run: timedRun({ agent_work_seconds: null })
+  }));
+  assert.equal(viewer.get('elapsed-time').textContent, '10m 0s');
+  assert.equal(viewer.get('combined-agent-time').textContent, 'Unavailable');
+  assert.equal(part(viewer.desk('worker-one'), 'work-time').textContent, 'Agent time: Unavailable');
+  assert.match(viewer.get('timing-note').textContent, /history is incomplete/);
+  assert.equal(viewer.desk('worker-one').dataset.state, 'working');
+});
+
+test('no runs hide feature totals and unused role stations report zero agent time', async () => {
+  const viewer = createViewer();
+  await viewer.poll(state([], { run: null, runs: [] }));
+  assert.equal(viewer.get('run-timing').hidden, true);
+  viewer.desks.forEach(desk => {
+    assert.equal(part(desk, 'work-time').textContent, 'Agent time: 0s');
+    assertAsleep(desk);
+  });
+});
+
+test('duration formatting handles seconds, minutes, hours and multi-day elapsed time', async () => {
+  const viewer = createViewer();
+  for (const [seconds, expected] of [[0, '0s'], [59.99, '59s'], [60, '1m 0s'],
+    [3599, '59m 59s'], [3600, '1h 0m 0s'], [90061, '25h 1m 1s']]) {
+    await viewer.poll(state([worker('qa-one', { work_seconds: seconds })], {
+      run: timedRun({ elapsed_seconds: seconds, agent_work_seconds: seconds })
+    }));
+    assert.equal(viewer.get('elapsed-time').textContent, expected);
+    assert.equal(viewer.get('combined-agent-time').textContent, expected);
+    assert.equal(part(viewer.desk('qa-one'), 'work-time').textContent, 'Agent time: ' + expected);
+  }
+});
+
+test('invalid duration counters never replace confirmed timing', async t => {
+  const invalidCases = [
+    ['elapsed negative', 'elapsed_seconds', -1], ['elapsed infinite', 'elapsed_seconds', Infinity],
+    ['combined NaN', 'agent_work_seconds', NaN], ['combined string', 'agent_work_seconds', '60'],
+    ['worker negative', 'work_seconds', -1], ['worker infinite', 'work_seconds', Infinity],
+    ['worker string', 'work_seconds', '20'], ['worker NaN', 'work_seconds', NaN]
+  ];
+  for (const [name, field, value] of invalidCases) {
+    await t.test(name, async () => {
+      const viewer = createViewer();
+      await viewer.poll(state([worker('qa-one', { work_seconds: 120 })], { run: timedRun() }));
+      const run = timedRun(field === 'work_seconds' ? {} : { [field]: value });
+      const values = field === 'work_seconds' ? { work_seconds: value } : { work_seconds: 120 };
+      await viewer.poll(state([worker('qa-one', values)], { run }));
+      assert.equal(viewer.get('elapsed-time').textContent, '10m 0s');
+      assert.equal(viewer.get('combined-agent-time').textContent, '7m 0s');
+      assert.equal(part(viewer.desk('qa-one'), 'work-time').textContent, 'Agent time: 2m 0s');
+      assert.match(viewer.get('timing-note').textContent, /Last confirmed/);
+      assertAsleep(viewer.desk('qa-one'));
+    });
+  }
 });

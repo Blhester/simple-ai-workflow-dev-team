@@ -1,5 +1,9 @@
 # Current project decisions
 
+## D4 — Feature and individual worker timing
+
+Current. Source is the customer's December 8, 2026 timing request and explicit choices to show both totals and individual agents, recorded in `tasks/005-workplace-timing/task.md`. Elapsed time measures a run's creation through first completion, including waiting. Individual agent time accumulates accepted reported-active intervals across that worker's assignments, capped by the next event, 120-second lease, closure and snapshot time. Combined agent time sums workers, including parallel contributions. Preserve completed totals and run isolation. Missing historical evidence is unavailable; a disconnected viewer freezes last-confirmed displayed totals while server accounting still follows reports. These measurements do not establish internal reasoning time, CPU use or cost.
+
 ## D3 — Documentation at feature completion
 
 Current. Source is the customer's December 8, 2026 documentation-role request and DOC-01 through DOC-05 in `tasks/004-documentation-role/task.md`. The Documentation Specialist owns assigned changelog and documentation updates after reviewing the actual finished changes. Maintain affected README files and guides, explain applicable introduced/changed/removed behavior and user impact, and follow existing changelog conventions or use an `Unreleased` section. Documentation review is a completion gate and is refreshed after relevant implementation corrections. Release and verification claims require evidence. The portable team and office now include this eighth role.

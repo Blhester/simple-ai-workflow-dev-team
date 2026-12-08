@@ -309,5 +309,165 @@ class WorkplaceTests(unittest.TestCase):
             self.assertIsNone(database.execute("SELECT * FROM viewer").fetchone())
 
 
+class WorkplaceTimingTests(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory(prefix="dev-team-timing-test-")
+        self.addCleanup(self.scratch.cleanup)
+        self.project = Path(self.scratch.name)
+        self.epoch = 1000
+        with patch.object(workplace.time, "time", return_value=self.epoch):
+            self.run = workplace.start_run(self.project, "Timing test", "timing-run")["run_id"]
+
+    def event(self, second, kind="start", worker="agent-a", assignment="first", **changes):
+        values = dict(project=self.project, run_id=self.run, worker_id=worker, assignment_id=assignment,
+                      kind=kind, role="dev-team-qa" if kind == "start" else None,
+                      message="Observed work" if kind != "idle" else "", now=self.epoch + second)
+        values.update(changes)
+        return workplace.report(**values)
+
+    def state(self, second, run=None):
+        return workplace.snapshot(self.project, run or self.run, now=self.epoch + second)
+
+    def finish(self, second, run=None):
+        with patch.object(workplace.time, "time", return_value=self.epoch + second):
+            workplace.finish_run(self.project, run or self.run)
+
+    def times(self, state):
+        return {row["worker_id"]: row["work_seconds"] for row in state["workers"] if row["started_at"] is not None}
+
+    def test_elapsed_includes_waiting_and_empty_finished_run_is_fixed(self):
+        active = self.state(45)
+        self.assertEqual(active["run"]["created_at"], workplace.iso(self.epoch))
+        self.assertIsNone(active["run"]["finished_at"])
+        self.assertEqual(active["run"]["elapsed_seconds"], 45)
+        self.assertEqual(active["run"]["agent_work_seconds"], 0)
+        self.assertTrue(all(row["work_seconds"] == 0 for row in active["workers"]))
+        self.finish(100)
+        completed = self.state(200)
+        self.finish(900)
+        self.assertEqual(self.state(5000)["run"], completed["run"])
+        self.assertEqual(completed["run"]["elapsed_seconds"], 100)
+        self.assertEqual(completed["run"]["finished_at"], workplace.iso(self.epoch + 100))
+        self.assertEqual(completed["run"]["agent_work_seconds"], 0)
+        self.assertEqual(completed["runs"], [{"id": self.run, "title": "Timing test", "status": "finished"}])
+        self.assertEqual(active["runs"], [{"id": self.run, "title": "Timing test", "status": "working"}])
+
+    def test_parallel_same_role_workers_sum_their_distinct_active_intervals(self):
+        self.event(0)
+        self.event(30, worker="agent-b")
+        self.event(90, "progress")
+        self.event(120, "progress", worker="agent-b")
+        self.event(180, "idle")
+        self.event(240, "idle", worker="agent-b")
+        self.finish(300)
+        state = self.state(1000)
+        self.assertEqual(self.times(state), {"agent-a": 180, "agent-b": 210})
+        self.assertEqual(state["run"]["elapsed_seconds"], 300)
+        self.assertEqual(state["run"]["agent_work_seconds"], 390)
+        self.assertEqual(state["run"]["agent_work_seconds"], sum(self.times(state).values()))
+
+    def test_expiry_and_late_progress_do_not_fill_the_unreported_gap(self):
+        self.event(0)
+        self.assertEqual(self.times(self.state(119.5))["agent-a"], 119.5)
+        self.assertEqual(self.times(self.state(120))["agent-a"], 120)
+        self.assertEqual(self.times(self.state(170))["agent-a"], 120)
+        self.event(180, "progress")
+        self.event(240, "idle", idle_reason="waiting")
+        state = self.state(360)
+        self.assertEqual(self.times(state)["agent-a"], 180)
+        self.assertEqual(state["run"]["agent_work_seconds"], 180)
+        self.assertEqual(state["run"]["elapsed_seconds"], 360)
+
+    def test_waiting_failed_and_finished_assignments_accumulate_without_idle_time(self):
+        self.event(0)
+        self.event(30, "idle", idle_reason="waiting")
+        self.event(90, assignment="second")
+        self.event(150, "progress", assignment="second")
+        self.event(180, "idle", assignment="second", idle_reason="failed")
+        self.event(200, assignment="third")
+        self.event(210, "idle", assignment="third")
+        self.finish(300)
+        self.assertEqual(self.times(self.state(1000)), {"agent-a": 130})
+
+    def test_superseding_assignment_caps_previous_work_and_keeps_one_worker_total(self):
+        self.event(0)
+        self.event(60, assignment="second", role="dev-team-architect")
+        self.assertEqual(self.event(70, "progress")["reason"], "superseded")
+        self.assertEqual(self.event(80, "idle")["reason"], "superseded")
+        self.event(90, "idle", assignment="second")
+        state = self.state(200)
+        self.assertEqual(self.times(state), {"agent-a": 90})
+        self.assertEqual(state["run"]["agent_work_seconds"], 90)
+        worker = next(row for row in state["workers"] if row["worker_id"] == "agent-a")
+        self.assertEqual(worker["role"], "dev-team-architect")
+
+    def test_duplicates_repeated_start_and_repeated_completion_cannot_increase_time(self):
+        self.event(0, event_id="original-start")
+        self.assertEqual(self.event(100, event_id="original-start")["reason"], "duplicate")
+        self.assertEqual(self.event(110)["reason"], "already_started")
+        self.event(180, "progress", event_id="renewal")
+        self.assertEqual(self.event(250, "progress", event_id="renewal")["reason"], "duplicate")
+        self.finish(400)
+        completed = self.state(500)
+        self.finish(1000)
+        self.assertEqual(self.event(1500, event_id="original-start")["reason"], "duplicate")
+        self.assertEqual(self.state(2000)["run"], completed["run"])
+        self.assertEqual(completed["run"]["agent_work_seconds"], 240)
+        self.assertEqual(completed["run"]["elapsed_seconds"], 400)
+        with self.assertRaisesRegex(ValueError, "Run is finished"):
+            self.event(2000, "progress")
+
+    def test_run_closure_caps_still_active_workers_before_lease_expiry(self):
+        self.event(0)
+        self.event(25, worker="agent-b")
+        self.finish(50)
+        state = self.state(5000)
+        self.assertEqual(self.times(state), {"agent-a": 50, "agent-b": 25})
+        self.assertEqual(state["run"]["agent_work_seconds"], 75)
+        self.assertTrue(all(row["state"] == "idle" and row["activity"] is None for row in state["workers"]))
+
+    def test_completed_timings_survive_cli_restart_and_remain_run_specific(self):
+        self.event(0)
+        self.event(60, "idle")
+        self.finish(180)
+        with patch.object(workplace.time, "time", return_value=self.epoch + 200):
+            other = workplace.start_run(self.project, "Another run", "other-run")["run_id"]
+        self.event(210, run_id=other)
+        self.event(240, "idle", run_id=other)
+        self.finish(300, run=other)
+        self.assertEqual(self.state(1000)["run"]["agent_work_seconds"], 60)
+        self.assertEqual(self.state(1000, other)["run"]["agent_work_seconds"], 30)
+        self.assertEqual(self.state(1000, other)["run"]["elapsed_seconds"], 100)
+        result = subprocess.run([sys.executable, str(SCRIPT), "--project", str(self.project), "state", "--run", self.run],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        persisted = json.loads(result.stdout)
+        self.assertEqual(persisted["run"], self.state(1000)["run"])
+        self.assertEqual(self.times(persisted), {"agent-a": 60})
+
+    def test_missing_historical_start_reports_unknown_instead_of_zero(self):
+        self.event(0)
+        self.event(10, worker="agent-b")
+        self.event(20, "idle")
+        self.event(30, "idle", worker="agent-b")
+        with closing(workplace.open_store(self.project)) as database, database:
+            database.execute("DELETE FROM events WHERE worker_id='agent-a' AND kind='start'")
+        state = self.state(100)
+        self.assertEqual(self.times(state), {"agent-a": None, "agent-b": 20})
+        self.assertIsNone(state["run"]["agent_work_seconds"])
+        self.assertEqual(state["run"]["elapsed_seconds"], 100)
+
+    def test_missing_final_idle_or_latest_progress_reports_unknown(self):
+        self.event(0)
+        self.event(10, worker="agent-b")
+        self.event(20, "idle")
+        self.event(30, "progress", worker="agent-b")
+        with closing(workplace.open_store(self.project)) as database, database:
+            database.execute("DELETE FROM events WHERE kind='idle' OR (worker_id='agent-b' AND kind='progress')")
+        state = self.state(100)
+        self.assertEqual(self.times(state), {"agent-a": None, "agent-b": None})
+        self.assertIsNone(state["run"]["agent_work_seconds"])
+
+
 if __name__ == "__main__":
     unittest.main()
