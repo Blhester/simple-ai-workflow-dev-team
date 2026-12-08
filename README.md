@@ -1,0 +1,52 @@
+# Portable AI Dev Team
+
+Install Python 3.11 or later and a current Codex client on each computer. Clone or copy this entire checkout, including its hidden `.codex` and `.agents` directories.
+
+```sh
+git clone git@github.com:Blhester/simple-ai-workflow-dev-team.git
+cd simple-ai-workflow-dev-team
+```
+
+From the checkout, run this on Windows.
+
+```powershell
+python install.py
+```
+
+On macOS or Linux, use the available Python 3.11+ command.
+
+```sh
+python3 install.py
+```
+
+The installer derives the source location from its own file, so it can also be launched from another working directory. It installs seven agents into `~/.codex/agents/` and the complete skill into `~/.agents/skills/dev-team/`. The `CODEX_HOME` environment variable changes the agent destination. An explicit `--codex-home` argument takes precedence.
+
+For an isolated installation or another personal destination, pass paths explicitly.
+
+```sh
+python3 install.py --home "/path/to/test home" --codex-home "/path/to/test codex"
+```
+
+Start a fresh Codex chat in your application project and invoke `$dev-team`.
+
+## Updating and moving devices
+
+Pull validated team changes into the checkout and rerun the installer. Reinstallation verifies files and backs up changed destinations. Identical installations produce no new backup. Existing files at managed team destinations are replaced after backup. The installation record tracks owned files. Files retired from the source are backed up and removed when their installed contents still match the previous inventory. Locally modified retired files are preserved and reported. Other agents and skills are preserved.
+
+The generated `installation.json` beside the installed skill records this computer's source checkout, Codex home, and skill directory. The Process Reviewer uses this local record to find the editable source. If you move the checkout, rerun the installer from its new location. Install separately on each computer so each record points to its own checkout. Keep the checkout available for later role rewrites.
+
+## Recovery and verification
+
+Original files and a progress manifest are saved under `<codex-home>/dev-team/backups/<revision>/`. A recoverable write failure rolls back the files already attempted. A hard process termination can leave a partial installation. After confirming the earlier installer process has stopped, remove its stale `dev-team-install.lock` files at the Codex home and personal `.agents` directory and rerun installation to finish synchronization. Keep the original backup for recovery of pre-installation contents.
+
+Pause edits to installed team files during installation. Locks coordinate installer processes, and byte checks detect intervening changes before replacement. Arbitrary editors operate outside those locks, so the final check and filesystem replacement still have a small race window.
+
+The installer validates source role TOML, skill identity, role references, and evaluation cases before changing installed files. It checks installed bytes against source and prevents installing over the source checkout. Backups and the manifest identify originals, newly created files, and hashes for manual recovery when required.
+
+Run installer regression checks from this checkout.
+
+```sh
+python3 -m unittest discover -s tests -v
+```
+
+The equipment pilot uses `node --test pilot/equipment-slug.test.cjs`.

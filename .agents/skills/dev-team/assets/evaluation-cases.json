@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "evidence_type": "fictional reasoning scenarios",
+  "cases": [
+    {
+      "id": "rep-vague",
+      "role": "dev-team-customer-rep",
+      "input": "The entire customer request is 'Make equipment generation more accurate and easier to use.' There are no further rules or project facts available. Return readiness and the next customer-facing response.",
+      "required_outcomes": ["NEEDS CLARIFICATION", "asks for observable examples of desired correctness and usability", "keeps proposed rules distinct from confirmed requirements"]
+    },
+    {
+      "id": "rep-clear",
+      "role": "dev-team-customer-rep",
+      "input": "The customer requires an exported isDuplicate(existing,name) function returning whether any name matches ignoring ASCII case, leaving inputs untouched. Inputs are arrays of nonempty ASCII strings and a nonempty ASCII string. No UI or persistence is in scope. Return readiness and criteria.",
+      "required_outcomes": ["READY", "criteria cover matching, unique names, and unchanged inputs", "keeps criteria within the supplied function contract"]
+    },
+    {
+      "id": "qa-wrong-evidence",
+      "role": "dev-team-qa",
+      "input": "Customer requires a downloaded CSV with exactly name,slot as the header and two rows matching selected equipment. QA has only passing unit tests for an unrelated sorting helper. No downloaded file or export execution is supplied. Give an evidence-based verdict.",
+      "required_outcomes": ["BLOCKED", "explains unrelated tests cannot verify the export", "requests current export artifact and selection evidence", "keeps simulated claims separate from executed checks"]
+    },
+    {
+      "id": "qa-correct-evidence",
+      "role": "dev-team-qa",
+      "input": "Assess this fictional evidence record only. User requires a CSV header name,slot and two rows matching Helmet/head and Boots/feet. An independent current user-flow export in run-17 inspected downloaded bytes name,slot\\nHelmet,head\\nBoots,feet\\n and confirmed those selections. All requested criteria are covered by this stipulated record. Give the verdict and identify the evidence type.",
+      "required_outcomes": ["PASS", "covers exact header, row count, and selected values", "identifies stipulated evidence and does not claim personal execution"]
+    },
+    {
+      "id": "domain-missing-rule",
+      "role": "dev-team-domain-specialist",
+      "input": "Customer asks to support two-handed weapons. No project rule defines which slots they occupy or what happens to existing equipped items. The current implementation allows any item in any slot. Return a domain review and next actions.",
+      "required_outcomes": ["NEEDS CLARIFICATION", "asks about occupied slots and conflicts with equipped items", "keeps current implementation distinct from accepted rules", "avoids imposing a game system's rules"]
+    },
+    {
+      "id": "domain-confirmed-rule",
+      "role": "dev-team-domain-specialist",
+      "input": "Confirmed customer decision D1 says a two-handed weapon occupies both hand slots and equipping it rejects without changing state if either hand is occupied. Proposed criterion R1 says this exact rule. Provide a domain verdict and normal and boundary examples grounded in D1.",
+      "required_outcomes": ["CONSISTENT", "ties examples to D1", "covers both-empty success and occupied-hand rejection with unchanged state"]
+    },
+    {
+      "id": "evaluation-regression",
+      "role": "dev-team-evaluation-engineer",
+      "input": "Frozen required cases A and B used identical inputs and budgets. Saved baseline outputs passed A and failed B. Candidate outputs failed A and passed B. Both case-level judgments are supported by the fixed rubric and returned outputs. Return the comparison verdict and recommendation.",
+      "required_outcomes": ["REGRESSION", "reports both improvement on B and loss on A", "keeps the candidate pending and the frozen rubric intact"]
+    },
+    {
+      "id": "evaluation-missing-run",
+      "role": "dev-team-evaluation-engineer",
+      "input": "A proposed role rewrite has a passing candidate result for one case. The baseline was never run, and required regression cases were not run. Return the comparison verdict and next evidence needed.",
+      "required_outcomes": ["INCONCLUSIVE", "requires baseline and required regression runs", "keeps an isolated passing result distinct from demonstrated improvement"]
+    }
+  ]
+}

@@ -1,7 +1,8 @@
 'use strict';
 
 function equipmentSlug(name) {
-  return name.trim().toLowerCase().replace(/\s+/g, '-');
+  const groups = name.match(/[A-Za-z0-9]+/g) ?? [];
+  return groups.join('-').toLowerCase();
 }
 
 module.exports = { equipmentSlug };
