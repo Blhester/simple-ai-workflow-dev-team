@@ -33,7 +33,9 @@ Start a fresh Codex chat in your application project and invoke `$dev-team`.
 
 The team includes a local 2D office showing reported activity from all seven roles. Working agents have lit monitors, gentle typing, and a speech bubble describing their current work. Inactive agents have dark monitors, no bubbles, and Zz. Stale and disconnected activity is labeled and displayed inactive.
 
-The workflow creates a task run and supplies reporting identities to agents. Each role reports actual starts, progress and stops. The coordinator shares the local viewer URL and closes assignments when agents return or wait for your input. Reports expire after 120 seconds without a fresh real observation. The page checks for updates around once per second. This shows reported work, rather than agent internals.
+Invoking `$dev-team` automatically opens the workplace in a right-side Codex app panel when the app tool is available, or in your default browser from a terminal. The workflow creates a task run, opens its run-specific URL, and supplies reporting identities to agents. Healthy viewer servers are reused per project; stale registrations recover automatically. Browser window/tab reuse follows your browser's behavior. You can explicitly ask to keep the viewer closed.
+
+Each role reports actual starts, progress and stops. The coordinator also shares the local URL and closes assignments when agents return or wait for your input. Reports expire after 120 seconds without a fresh real observation. The page checks for updates around once per second. This shows reported work, rather than agent internals.
 
 To open a viewer yourself, use the installed script from your application's directory. On Windows with the default installation location, run the following in PowerShell.
 

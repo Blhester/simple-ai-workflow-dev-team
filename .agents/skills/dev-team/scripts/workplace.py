@@ -9,8 +9,10 @@ import json
 from pathlib import Path
 import sqlite3
 import sys
+import threading
 import time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.request import urlopen
 import uuid
 import webbrowser
 
@@ -42,6 +44,10 @@ CREATE TABLE IF NOT EXISTS events (
     worker_id TEXT NOT NULL, assignment_id TEXT NOT NULL,
     kind TEXT NOT NULL, message TEXT NOT NULL, occurred REAL NOT NULL,
     PRIMARY KEY(run_id, event_id)
+);
+CREATE TABLE IF NOT EXISTS viewer (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    url TEXT NOT NULL, instance_id TEXT NOT NULL
 );
 """
 
@@ -212,10 +218,13 @@ def snapshot(project, run_id=None, now=None):
             "run": selected, "runs": runs, "workers": workers}
 
 
+class WorkplaceServer(ThreadingHTTPServer):
+    # Windows permits multiple listeners when SO_REUSEADDR is enabled.
+    allow_reuse_address = False
+
+
 def make_server(project, port=0):
-    # Initialize before accepting requests, including an entirely empty office.
-    with closing(open_store(project)):
-        pass
+    instance_id = uuid.uuid4().hex
     routes = {"/": ("index.html", "text/html; charset=utf-8"),
               "/workplace.css": ("workplace.css", "text/css; charset=utf-8"),
               "/workplace.js": ("workplace.js", "text/javascript; charset=utf-8")}
@@ -224,7 +233,11 @@ def make_server(project, port=0):
         def do_GET(self):
             url = urlsplit(self.path)
             try:
-                if url.path == "/api/state":
+                if url.path == "/api/health":
+                    content = json.dumps({"service": "dev-team-workplace", "instance_id": instance_id,
+                                          "project_id": hashlib.sha256(str(project).encode()).hexdigest()[:16]}).encode("utf-8")
+                    content_type = "application/json; charset=utf-8"
+                elif url.path == "/api/state":
                     run_id = parse_qs(url.query).get("run", [None])[0]
                     content = json.dumps(snapshot(project, run_id)).encode("utf-8")
                     content_type = "application/json; charset=utf-8"
@@ -252,7 +265,95 @@ def make_server(project, port=0):
         def log_message(self, *_args):
             pass
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = WorkplaceServer(("127.0.0.1", port), Handler)
+    server.instance_id = instance_id
+    return server
+
+
+def viewer_is_healthy(record, project):
+    try:
+        url = urlsplit(record["url"])
+        if (url.scheme != "http" or url.hostname != "127.0.0.1" or not url.port
+                or url.path != "/" or url.query or url.fragment or url.username):
+            return False
+        with urlopen(record["url"] + "api/health", timeout=1) as response:
+            health = json.load(response)
+        return (isinstance(health, dict) and health.get("service") == "dev-team-workplace"
+                and health.get("instance_id") == record["instance_id"]
+                and health.get("project_id") == hashlib.sha256(str(project).encode()).hexdigest()[:16])
+    except (OSError, ValueError):
+        return False
+
+
+def acquire_viewer(project, port=0):
+    """Serialize launchers and reuse only a verified viewer for this project."""
+    with closing(open_store(project)) as database, database:
+        database.execute("BEGIN IMMEDIATE")
+        existing = database.execute("SELECT * FROM viewer WHERE singleton=1").fetchone()
+        if existing is not None and viewer_is_healthy(existing, project):
+            return existing["url"], None
+        server = make_server(project, port)
+        address = f"http://127.0.0.1:{server.server_port}/"
+        server.serve_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        try:
+            server.serve_thread.start()
+            record = {"url": address, "instance_id": server.instance_id}
+            if not viewer_is_healthy(record, project):
+                raise RuntimeError("The new workplace viewer did not become ready")
+            # Publish only after health is responding, while holding the launch
+            # transaction so another launcher cannot mistake startup for death.
+            database.execute("INSERT OR REPLACE INTO viewer VALUES (1,?,?)", (address, server.instance_id))
+            database.commit()
+        except BaseException:
+            if server.serve_thread.is_alive():
+                server.shutdown()
+                server.serve_thread.join()
+            server.server_close()
+            raise
+    return address, server
+
+
+def release_viewer(project, instance_id):
+    with closing(open_store(project)) as database, database:
+        database.execute("DELETE FROM viewer WHERE singleton=1 AND instance_id=?", (instance_id,))
+
+
+def open_browser(address):
+    try:
+        if webbrowser.open(address, new=0):
+            return True
+    except (OSError, webbrowser.Error):
+        pass
+    print(f"Automatic browser opening was unavailable. Open {address}", file=sys.stderr)
+    return False
+
+
+def serve_workplace(project, port=0, open_requested=False, run_id=None):
+    if run_id is not None:
+        snapshot(project, run_id)
+    base_address, server = acquire_viewer(project, port)
+    address = base_address + ("?" + urlencode({"run": run_id}) if run_id is not None else "")
+    if server is None:
+        print(address, flush=True)
+        if open_requested:
+            open_browser(address)
+        return 0
+    thread = server.serve_thread
+    try:
+        with server:
+            print(address, flush=True)
+            if open_requested:
+                open_browser(address)
+            try:
+                thread.join()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                server.shutdown()
+                thread.join()
+    finally:
+        release_viewer(project, server.instance_id)
+    return 0
 
 
 def main():
@@ -280,20 +381,12 @@ def main():
     serve = commands.add_parser("serve", help="Launch a local read-only workplace viewer")
     serve.add_argument("--port", type=int, default=0)
     serve.add_argument("--open", action="store_true", help="Open the local URL in the default browser")
+    serve.add_argument("--run", help="Open the specified task run")
     args = parser.parse_args()
     try:
         project = project_path(args.project)
         if args.command == "serve":
-            with make_server(project, args.port) as server:
-                address = f"http://127.0.0.1:{server.server_port}/"
-                print(address, flush=True)
-                if args.open:
-                    webbrowser.open(address)
-                try:
-                    server.serve_forever()
-                except KeyboardInterrupt:
-                    pass
-            return 0
+            return serve_workplace(project, args.port, args.open, args.run)
         if args.command == "run-start":
             result = start_run(project, args.title, args.run)
         elif args.command == "run-end":
@@ -306,7 +399,7 @@ def main():
                             getattr(args, "reason", "finished"))
         print(json.dumps(result, ensure_ascii=False))
         return 0
-    except (ValueError, OSError, sqlite3.Error) as error:
+    except (ValueError, OSError, RuntimeError, sqlite3.Error) as error:
         print(f"Workplace error: {error}", file=sys.stderr)
         return 1
 

@@ -8,10 +8,14 @@ The coordinator creates one run at task intake and records its returned `run_id`
 
 ```sh
 python WORKPLACE_SCRIPT --project . run-start --title "Add equipment slot validation"
-python WORKPLACE_SCRIPT --project . serve
+python WORKPLACE_SCRIPT --project . serve --run RUN_ID
 ```
 
-Keep the server command running in a background command session managed by the client. It prints a loopback URL. Show that URL to the user so the viewer can be opened. An existing viewer for the same project can select the new run. `serve --open` explicitly opens the default browser when requested. Development can continue if reporting or the viewer is unavailable; disclose that activity tracking is unavailable and use normal chat updates.
+Opening is automatic when the user invokes `$dev-team`, unless they explicitly opt out. In the Codex app, discover the available `open_in_codex` tool and call it with `target: {type: "browser", url: PRINTED_URL}` and `placement: "right"` after launching the server. Treat a queued result as success because the app opens it when the chat is shown. If panel opening fails or the tool is unavailable, rerun the same serve command with `--open` for the browser fallback. In a known terminal session, use `serve --run RUN_ID --open` directly.
+
+Keep a newly started server command in a background command session managed by the client. It prints a run-specific loopback URL. A healthy existing viewer for the same project is reused and the launcher exits immediately. Launchers are serialized through the project store, and stale registrations are replaced only after a health check. Run-specific URLs ensure opening a new task shows that task, rather than a previously pinned run. Browser window/tab reuse follows the default browser's handling of the URL. An existing viewer also retains its run picker for switching tasks.
+
+Show the printed URL as a fallback and record the server session when one is created. Python does not control app panels; the coordinator uses the app tool for that part. Development can continue if reporting, opening, or the viewer is unavailable; disclose the opening failure and use normal chat updates. A false return from the OS browser opener is reported on stderr.
 
 ## Report actual work
 

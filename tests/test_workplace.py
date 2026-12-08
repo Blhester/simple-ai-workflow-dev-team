@@ -1,5 +1,6 @@
 import importlib.util
 from contextlib import closing
+import io
 import json
 from pathlib import Path
 import sqlite3
@@ -9,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from urllib.error import HTTPError
 from urllib.request import urlopen
@@ -179,6 +181,117 @@ class WorkplaceTests(unittest.TestCase):
                 urlopen(base + path)
             self.assertEqual(result.exception.code, 404)
             result.exception.close()
+
+    def running_viewer(self):
+        address, server = workplace.acquire_viewer(self.project)
+        self.assertIsNotNone(server)
+        thread = server.serve_thread
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 3)
+        self.addCleanup(server.shutdown)
+        return address, server
+
+    def test_viewer_reuses_verified_project_server(self):
+        address, server = self.running_viewer()
+        reused, candidate = workplace.acquire_viewer(self.project)
+        self.assertEqual(reused, address)
+        self.assertIsNone(candidate)
+        with urlopen(address + "api/health") as response:
+            health = json.load(response)
+        self.assertEqual(health["instance_id"], server.instance_id)
+        self.assertTrue(workplace.viewer_is_healthy({"url": address, "instance_id": server.instance_id}, self.project))
+
+    def test_stale_viewer_registration_recovers_and_old_owner_cannot_remove_new_one(self):
+        with closing(workplace.open_store(self.project)) as database, database:
+            database.execute("INSERT INTO viewer VALUES (1,?,?)", ("http://127.0.0.1:1/", "old-instance"))
+        address, server = self.running_viewer()
+        workplace.release_viewer(self.project, "old-instance")
+        reused, candidate = workplace.acquire_viewer(self.project)
+        self.assertEqual(reused, address)
+        self.assertIsNone(candidate)
+        workplace.release_viewer(self.project, server.instance_id)
+        with closing(workplace.open_store(self.project)) as database:
+            self.assertIsNone(database.execute("SELECT * FROM viewer").fetchone())
+
+    def test_different_project_registration_does_not_reuse_other_projects_viewer(self):
+        address, server = self.running_viewer()
+        other = self.project / "other-project"
+        other.mkdir()
+        with closing(workplace.open_store(other)) as database, database:
+            database.execute("INSERT INTO viewer VALUES (1,?,?)", (address, server.instance_id))
+        other_address, other_server = workplace.acquire_viewer(other)
+        self.addCleanup(other_server.server_close)
+        self.addCleanup(other_server.serve_thread.join, 3)
+        self.addCleanup(other_server.shutdown)
+        self.assertNotEqual(address, other_address)
+
+    def test_terminal_reuse_opens_correct_run_and_app_mode_avoids_os_opener(self):
+        address, _server = self.running_viewer()
+        workplace.start_run(self.project, "New task", "new task & details")
+        output = io.StringIO()
+        with patch.object(workplace.webbrowser, "open", return_value=True) as opener, patch("sys.stdout", output):
+            result = workplace.serve_workplace(self.project, open_requested=True, run_id="new task & details")
+        self.assertEqual(result, 0)
+        expected = address + "?run=new+task+%26+details"
+        opener.assert_called_once_with(expected, new=0)
+        self.assertEqual(output.getvalue().strip(), expected)
+        with patch.object(workplace.webbrowser, "open") as opener, patch("sys.stdout", io.StringIO()):
+            workplace.serve_workplace(self.project, run_id=self.run)
+        opener.assert_not_called()
+
+    def test_missing_run_does_not_launch_or_open(self):
+        with patch.object(workplace, "acquire_viewer") as acquire, patch.object(workplace.webbrowser, "open") as opener:
+            with self.assertRaisesRegex(ValueError, "Unknown run ID"):
+                workplace.serve_workplace(self.project, open_requested=True, run_id="missing")
+        acquire.assert_not_called()
+        opener.assert_not_called()
+
+    def test_browser_open_failure_provides_url_fallback(self):
+        address, _server = self.running_viewer()
+        errors = io.StringIO()
+        with patch.object(workplace.webbrowser, "open", return_value=False), patch("sys.stderr", errors), patch("sys.stdout", io.StringIO()):
+            self.assertEqual(workplace.serve_workplace(self.project, open_requested=True, run_id=self.run), 0)
+        self.assertIn(address + "?run=" + self.run, errors.getvalue())
+
+    def test_concurrent_launchers_reuse_one_live_server(self):
+        address, _server = self.running_viewer()
+        def launch(_index):
+            return workplace.acquire_viewer(self.project)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(launch, range(4)))
+        self.assertTrue(all(url == address and server is None for url, server in results))
+
+    def test_registration_is_already_serving_when_acquisition_returns(self):
+        address, server = self.running_viewer()
+        self.assertTrue(server.serve_thread.is_alive())
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            results = list(pool.map(lambda _index: workplace.acquire_viewer(self.project), range(3)))
+        self.assertTrue(all(url == address and candidate is None for url, candidate in results))
+
+    def test_occupied_explicit_port_cannot_create_another_listener(self):
+        _address, server = self.running_viewer()
+        with self.assertRaises(OSError):
+            workplace.make_server(self.project, server.server_port)
+
+    def test_first_terminal_launch_is_serving_before_browser_open(self):
+        original_acquire = workplace.acquire_viewer
+        server_holder = []
+        def capture_server(project, port):
+            result = original_acquire(project, port)
+            server_holder.append(result[1])
+            return result
+        def open_and_check(address, new):
+            self.assertEqual(new, 0)
+            base = address.split("?", 1)[0]
+            with urlopen(base + "api/health", timeout=3) as response:
+                self.assertEqual(json.load(response)["service"], "dev-team-workplace")
+            server_holder[0].shutdown()
+            return True
+        with patch.object(workplace, "acquire_viewer", side_effect=capture_server), patch.object(workplace.webbrowser, "open", side_effect=open_and_check) as opener, patch("sys.stdout", io.StringIO()):
+            self.assertEqual(workplace.serve_workplace(self.project, open_requested=True, run_id=self.run), 0)
+        self.assertEqual(opener.call_count, 1)
+        with closing(workplace.open_store(self.project)) as database:
+            self.assertIsNone(database.execute("SELECT * FROM viewer").fetchone())
 
 
 if __name__ == "__main__":
