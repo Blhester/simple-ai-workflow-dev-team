@@ -1,5 +1,9 @@
 # Feature and worker timing
 
+## Later compatibility report
+
+After QA, the customer reported missing timing fields on Linux. One grouped report is investigated in `../006-linux-timing-upgrade/task.md`; old-backend reuse is locally reproducible. This task's original upgrade instructions required manual server restart, so automatic compatible replacement is an upgrade improvement rather than a retrospectively confirmed acceptance defect. Exact Linux steps and literal `undefined` rendering remain unresolved. Historical first-delivery acceptance remains 1/1; report count is one, without an established additional accuracy handback or performance trend.
+
 ## Brief and acceptance
 
 Customer request on December 8, 2026: show total feature work time on the worker dashboard after completion. Customer selected both elapsed time and combined agent time, then requested each individual agent's work time. Customer Rep returned READY with no material questions.

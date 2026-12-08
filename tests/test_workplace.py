@@ -1,8 +1,10 @@
 import importlib.util
 from contextlib import closing
 import io
+import hashlib
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -214,7 +216,143 @@ class WorkplaceTests(unittest.TestCase):
         with urlopen(address + "api/health") as response:
             health = json.load(response)
         self.assertEqual(health["instance_id"], server.instance_id)
+        self.assertEqual(health["backend_revision"], workplace.BACKEND_REVISION)
         self.assertTrue(workplace.viewer_is_healthy({"url": address, "instance_id": server.instance_id}, self.project))
+
+    def legacy_viewer(self, revision=None):
+        health = {"service": "dev-team-workplace", "instance_id": "legacy-instance",
+                  "project_id": hashlib.sha256(str(self.project).encode()).hexdigest()[:16]}
+        if revision is not None:
+            health["backend_revision"] = revision
+
+        class Handler(workplace.BaseHTTPRequestHandler):
+            def do_GET(self):
+                content = json.dumps(health if self.path == "/api/health" else
+                                     {"run": {"id": "legacy-run"}, "workers": []}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                self.wfile.write(content)
+
+            def log_message(self, *_args):
+                pass
+
+        server = workplace.WorkplaceServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 3)
+        self.addCleanup(server.shutdown)
+        address = f"http://127.0.0.1:{server.server_port}/"
+        with closing(workplace.open_store(self.project)) as database, database:
+            database.execute("INSERT OR REPLACE INTO viewer VALUES (1,?,?)", (address, health["instance_id"]))
+        return address, server
+
+    def test_legacy_health_without_revision_is_replaced_and_completed_timing_survives(self):
+        at = time.time()
+        self.report(now=at)
+        self.report("idle", now=at + 45)
+        with patch.object(workplace.time, "time", return_value=at + 60):
+            workplace.finish_run(self.project, self.run)
+        expected = workplace.snapshot(self.project, self.run)["run"]
+        old_address, _old_server = self.legacy_viewer()
+        with urlopen(old_address + "api/state") as response:
+            self.assertNotIn("elapsed_seconds", json.load(response)["run"])
+        address, _server = self.running_viewer()
+        self.assertNotEqual(address, old_address)
+        with urlopen(address + "api/state?run=" + self.run) as response:
+            state = json.load(response)
+        self.assertEqual(state["run"], expected)
+        self.assertEqual(state["run"]["agent_work_seconds"], 45)
+        self.assertEqual(next(worker for worker in state["workers"] if worker["worker_id"] == "worker-1")["work_seconds"], 45)
+        self.assertTrue(all(worker["state"] == "idle" and worker["activity"] is None for worker in state["workers"]))
+        with urlopen(old_address + "api/health") as response:
+            self.assertNotIn("backend_revision", json.load(response))
+
+    def test_different_backend_revision_is_replaced_and_old_owner_cannot_remove_replacement(self):
+        old_address, _old_server = self.legacy_viewer("older-backend")
+        address, server = self.running_viewer()
+        self.assertNotEqual(address, old_address)
+        workplace.release_viewer(self.project, "legacy-instance")
+        reused, candidate = workplace.acquire_viewer(self.project)
+        self.assertEqual(reused, address)
+        self.assertIsNone(candidate)
+        with urlopen(old_address + "api/health") as response:
+            self.assertEqual(json.load(response)["backend_revision"], "older-backend")
+        with urlopen(address + "api/health") as response:
+            self.assertEqual(json.load(response)["instance_id"], server.instance_id)
+
+    def test_health_revision_is_captured_per_server_not_read_from_changed_module_value(self):
+        address, server = self.running_viewer()
+        loaded_revision = workplace.BACKEND_REVISION
+        with patch.object(workplace, "BACKEND_REVISION", "newly-loaded-backend"):
+            with urlopen(address + "api/health") as response:
+                self.assertEqual(json.load(response)["backend_revision"], loaded_revision)
+            self.assertFalse(workplace.viewer_is_healthy({"url": address, "instance_id": server.instance_id}, self.project))
+
+    def test_concurrent_upgrade_launchers_converge_on_one_compatible_replacement(self):
+        old_address, _old_server = self.legacy_viewer()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda _index: workplace.acquire_viewer(self.project), range(4)))
+        owners = [server for _address, server in results if server is not None]
+        for server in owners:
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.serve_thread.join, 3)
+            self.addCleanup(server.shutdown)
+        self.assertEqual(len(owners), 1)
+        self.assertEqual(len({address for address, _server in results}), 1)
+        self.assertNotEqual(results[0][0], old_address)
+
+    def test_upgrade_with_occupied_explicit_port_preserves_previous_registration(self):
+        old_address, old_server = self.legacy_viewer()
+        with self.assertRaises(OSError):
+            workplace.acquire_viewer(self.project, old_server.server_port)
+        with closing(workplace.open_store(self.project)) as database:
+            record = dict(database.execute("SELECT * FROM viewer").fetchone())
+        self.assertEqual(record["url"], old_address)
+        self.assertEqual(record["instance_id"], "legacy-instance")
+
+    def test_disk_update_keeps_old_process_revision_and_fresh_launcher_uses_new_code(self):
+        copied_script = self.project / "copied skill/scripts/workplace.py"
+        copied_script.parent.mkdir(parents=True)
+        shutil.copyfile(SCRIPT, copied_script)
+
+        def launch():
+            process = subprocess.Popen(
+                [sys.executable, str(copied_script), "--project", str(self.project), "serve", "--run", self.run],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            self.addCleanup(stop, process)
+            address = process.stdout.readline().strip()
+            self.assertTrue(address.startswith("http://127.0.0.1:"), address)
+            return address.split("?", 1)[0], process
+
+        def stop(process):
+            if process.poll() is None:
+                process.terminate()
+            process.communicate(timeout=5)
+
+        old_address, old_process = launch()
+        with urlopen(old_address + "api/health") as response:
+            old_health = json.load(response)
+        self.assertEqual(old_health["backend_revision"], workplace.BACKEND_REVISION)
+        copied_script.write_bytes(copied_script.read_bytes() + b"\n# Simulated backend upgrade\n")
+        new_revision = hashlib.sha256(copied_script.read_bytes()).hexdigest()
+        with urlopen(old_address + "api/health") as response:
+            self.assertEqual(json.load(response)["backend_revision"], old_health["backend_revision"])
+        new_address, new_process = launch()
+        self.assertNotEqual(new_address, old_address)
+        self.assertIsNone(old_process.poll())
+        self.assertIsNone(new_process.poll())
+        with urlopen(new_address + "api/health") as response:
+            new_health = json.load(response)
+        self.assertEqual(new_health["backend_revision"], new_revision)
+        with urlopen(new_address + "api/state?run=" + self.run) as response:
+            state = json.load(response)
+        self.assertIn("elapsed_seconds", state["run"])
+        self.assertIn("agent_work_seconds", state["run"])
+        self.assertTrue(all("work_seconds" in worker for worker in state["workers"]))
 
     def test_stale_viewer_registration_recovers_and_old_owner_cannot_remove_new_one(self):
         with closing(workplace.open_store(self.project)) as database, database:

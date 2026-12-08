@@ -30,6 +30,9 @@ ROLES = {
 }
 LEASE_SECONDS = 120
 ASSETS = Path(__file__).resolve().parents[1] / "assets" / "workplace"
+# Identify the code loaded by this process, rather than rereading an updated
+# file when an already-running server answers a later compatibility check.
+BACKEND_REVISION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, created REAL NOT NULL, closed REAL
@@ -297,6 +300,7 @@ class WorkplaceServer(ThreadingHTTPServer):
 
 def make_server(project, port=0):
     instance_id = uuid.uuid4().hex
+    backend_revision = BACKEND_REVISION
     routes = {"/": ("index.html", "text/html; charset=utf-8"),
               "/workplace.css": ("workplace.css", "text/css; charset=utf-8"),
               "/workplace.js": ("workplace.js", "text/javascript; charset=utf-8")}
@@ -307,6 +311,7 @@ def make_server(project, port=0):
             try:
                 if url.path == "/api/health":
                     content = json.dumps({"service": "dev-team-workplace", "instance_id": instance_id,
+                                          "backend_revision": backend_revision,
                                           "project_id": hashlib.sha256(str(project).encode()).hexdigest()[:16]}).encode("utf-8")
                     content_type = "application/json; charset=utf-8"
                 elif url.path == "/api/state":
@@ -352,6 +357,7 @@ def viewer_is_healthy(record, project):
             health = json.load(response)
         return (isinstance(health, dict) and health.get("service") == "dev-team-workplace"
                 and health.get("instance_id") == record["instance_id"]
+                and health.get("backend_revision") == BACKEND_REVISION
                 and health.get("project_id") == hashlib.sha256(str(project).encode()).hexdigest()[:16])
     except (OSError, ValueError):
         return False

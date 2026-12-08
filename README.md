@@ -43,7 +43,7 @@ The Process Reviewer also assesses documentation accuracy and may revise the Doc
 
 The team includes a local 2D office showing reported activity from all eight roles, including the Documentation Specialist. Working agents have lit monitors, gentle typing, and a speech bubble describing their current work. Inactive agents have dark monitors, no bubbles, and Zz. Stale and disconnected activity is labeled and displayed inactive.
 
-Invoking `$dev-team` automatically opens the workplace in a right-side Codex app panel when the app tool is available, or in your default browser from a terminal. The workflow creates a task run, opens its run-specific URL, and supplies reporting identities to agents. Healthy viewer servers are reused per project; stale registrations recover automatically. Browser window/tab reuse follows your browser's behavior. You can explicitly ask to keep the viewer closed.
+Invoking `$dev-team` automatically opens the workplace in a right-side Codex app panel when the app tool is available, or in your default browser from a terminal. The workflow creates a task run, opens its run-specific URL, and supplies reporting identities to agents. Healthy viewer servers with matching loaded backend code are reused per project; stale or incompatible registrations recover automatically. Browser window/tab reuse follows your browser's behavior. You can explicitly ask to keep the viewer closed.
 
 Each role reports actual starts, progress and stops. The coordinator also shares the local URL and closes assignments when agents return or wait for your input. Reports expire after 120 seconds without a fresh real observation. The page checks for updates around once per second. This shows reported work, rather than agent internals.
 
@@ -71,9 +71,21 @@ The server binds to loopback and prints its URL. Keep the command running while 
 
 Pull validated team changes into the checkout and rerun the installer. Reinstallation verifies files and backs up changed destinations. Identical installations produce no new backup. Existing files at managed team destinations are replaced after backup. The installation record tracks owned files. Files retired from the source are backed up and removed when their installed contents still match the previous inventory. Locally modified retired files are preserved and reported. Other agents and skills are preserved.
 
-To adopt the Documentation Specialist in an existing installation, rerun the same installer command and start a fresh Codex chat. Installation updates the role files and workflow; active agents may retain cached instructions, so installation alone does not establish their uptake. Restart a running workplace server after updating its bundled role roster.
+To adopt the Documentation Specialist in an existing installation, rerun the same installer command and start a fresh Codex chat. Installation updates the role files and workflow; active agents may retain cached instructions, so installation alone does not establish their uptake. Launch the updated installed workplace helper to select a compatible viewer.
 
-For timing counters, rerun the installer to update the bundled workplace and restart its running server, then reload the viewer. Older servers that omit timing fields remain usable for activity display but show `Unavailable` timing with a restart notice. Existing reporting commands need no new options; retained complete event histories can supply timing for older runs, while missing evidence is not reconstructed as work.
+For timing counters on Linux or macOS, update the checkout and reinstall, then launch the updated installed helper from the application project. For a downloaded copy, replace the checkout with the updated copy, including hidden directories, before running the installer and skip `git pull` below. With the default installation location, use the following, substituting your paths and an existing run ID.
+
+```sh
+cd /path/to/simple-ai-workflow-dev-team
+git pull
+python3 install.py
+cd /path/to/application-project
+python3 "$HOME/.agents/skills/dev-team/scripts/workplace.py" --project . serve --run RUN_ID --open
+```
+
+If the run ID is unknown, omit `--run RUN_ID` and use the viewer's run picker. For a custom installation home, use that home's installed helper path. Pulling the checkout alone does not update the installed helper. The updated launcher checks the running backend's loaded revision and automatically starts a compatible server on a new default port when the registered viewer is incompatible, including older servers without a revision. A manual stop/restart is not required for this replacement. Open the newly printed URL if automatic opening is unavailable; an old tab is not automatically moved to the new server. The old process remains running and may be stopped separately. Retained activity and completed timings remain in the same project database. Existing reporting commands need no new options; complete older histories can supply timing, while missing evidence is not reconstructed as work.
+
+An older server may still show activity while omitting timing fields. Check the new URL's `/api/health` for `backend_revision`, and `/api/state?run=RUN_ID` for `run.elapsed_seconds`, `run.agent_work_seconds` and each worker's `work_seconds`. The revision identifies loaded backend code, not merely files updated on disk. See the [workplace troubleshooting guide](.agents/skills/dev-team/references/workplace.md#updating-and-diagnosing-an-older-viewer) for details.
 
 The generated `installation.json` beside the installed skill records this computer's source checkout, Codex home, and skill directory. The Process Reviewer uses this local record to find the editable source. If you move the checkout, rerun the installer from its new location. Install separately on each computer so each record points to its own checkout. Keep the checkout available for later role rewrites.
 

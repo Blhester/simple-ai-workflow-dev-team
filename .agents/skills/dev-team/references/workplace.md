@@ -13,7 +13,7 @@ python WORKPLACE_SCRIPT --project . serve --run RUN_ID
 
 Opening is automatic when the user invokes `$dev-team`, unless they explicitly opt out. In the Codex app, discover the available `open_in_codex` tool and call it with `target: {type: "browser", url: PRINTED_URL}` and `placement: "right"` after launching the server. Treat a queued result as success because the app opens it when the chat is shown. If panel opening fails or the tool is unavailable, rerun the same serve command with `--open` for the browser fallback. In a known terminal session, use `serve --run RUN_ID --open` directly.
 
-Keep a newly started server command in a background command session managed by the client. It prints a run-specific loopback URL. A healthy existing viewer for the same project is reused and the launcher exits immediately. Launchers are serialized through the project store, and stale registrations are replaced only after a health check. Run-specific URLs ensure opening a new task shows that task, rather than a previously pinned run. Browser window/tab reuse follows the default browser's handling of the URL. An existing viewer also retains its run picker for switching tasks.
+Keep a newly started server command in a background command session managed by the client. It prints a run-specific loopback URL. A healthy existing viewer for the same project and loaded backend revision is reused and the launcher exits immediately. Launchers are serialized through the project store. Stale or incompatible registrations are replaced after a health check, and a new server is published only after readiness succeeds. Run-specific URLs ensure opening a new task shows that task, rather than a previously pinned run. Browser window/tab reuse follows the default browser's handling of the URL. An existing viewer also retains its run picker for switching tasks.
 
 Show the printed URL as a fallback and record the server session when one is created. Python does not control app panels; the coordinator uses the app tool for that part. Development can continue if reporting, opening, or the viewer is unavailable; disclose the opening failure and use normal chat updates. A false return from the OS browser opener is reported on stderr.
 
@@ -67,7 +67,7 @@ The viewer displays authoritative server values polled around once per second. I
 
 Detectably incomplete or inconsistent reporting history, such as a missing start, required idle or latest report, yields `Unavailable` for that worker and the combined total. Other workers' known values and elapsed time remain available. An unused station's `0s` is distinct from missing evidence. Retained complete histories from before this feature can be used; missing historical work is not inferred from assignment rows alone.
 
-After updating the installed skill, restart the running workplace server and reload the viewer to load timing support. A compatible schema-1 server that omits timing fields continues to show activity, but missing counters display `Unavailable` with a restart notice. Restarting cannot recover missing reporting history.
+After updating the installed skill, launch its updated helper and open the printed URL to load timing support. It automatically replaces an incompatible registered backend; see the upgrade procedure below. The frontend still accepts a schema-1 server that omits timing fields: activity continues, but missing counters display `Unavailable` with a restart notice. Updating or replacing a server cannot recover missing reporting history.
 
 ### State output
 
@@ -80,3 +80,25 @@ The existing `state --run RUN_ID` command and `/api/state?run=RUN_ID` response i
 | Each `workers[]` entry | `work_seconds` | This worker's accumulated seconds in the run; zero for unused role stations, null for detectably incomplete history. |
 
 Numeric counters retain fractional precision in state output. `runs[]` remains picker metadata containing IDs, titles and statuses; timing belongs to the selected `run` and its `workers`. With no run, `run` is null and feature totals are hidden. Consumers should distinguish null or absent timing from a known zero.
+
+## Updating and diagnosing an older viewer
+
+On Linux or macOS, pull the updated dev-team checkout and run `python3 install.py` there. For a downloaded checkout, replace it with the updated copy including hidden directories before installing. Then, from the actual application project, launch the newly installed helper. With the default personal home, the command is:
+
+```sh
+python3 "$HOME/.agents/skills/dev-team/scripts/workplace.py" --project . serve --run RUN_ID --open
+```
+
+Replace `RUN_ID` with the existing task run's ID. Omit `--run RUN_ID` when unknown and select the run in the viewer. Use the actual installed script path for a custom home. Updating the source checkout without reinstalling leaves the old helper in place, so it cannot perform the new compatibility check. On Windows, use the PowerShell helper command in the root README with the same `--run RUN_ID` option when known.
+
+The updated launcher reuses a viewer only when `/api/health` matches its expected service, project, registered instance and loaded backend revision. `backend_revision` is the SHA256 fingerprint of the workplace Python script captured when its module loads and retained by each server's health handler. Replacing the file on disk does not change an already-running server's identity. The state schema version remains 1; schema version alone does not establish backend compatibility.
+
+A registered server with a missing or different revision is replaced automatically on a new default port without terminating the old process or changing the project's activity database. Compatible same-code servers continue to be reused. No manual stop/restart is needed for automatic replacement: use the newly printed URL, or the URL opened by `--open`. Existing tabs keep their old address and are not automatically redirected. Keep a newly started server command running; you may stop the obsolete process separately. Registration ownership prevents a late exit of the old server from removing the new registration. If an explicitly requested `--port` is occupied, startup fails and preserves the prior registration; omit `--port` to let the operating system choose an available port.
+
+To diagnose the URL actually open in your browser:
+
+1. Open its `/api/health`. A missing `backend_revision` identifies a server that predates this compatibility check. Compare a present revision with the SHA256 of the installed helper loaded by a fresh launcher, rather than assuming an on-disk update changed an existing process.
+2. Open `/api/state?run=RUN_ID` for an existing run. Verify `run.elapsed_seconds`, `run.agent_work_seconds` and each worker's `work_seconds` are present. Present zero values are valid; present null work values mean detectably incomplete history. Absent fields indicate that this response does not provide timing.
+3. If still viewing the old address, run the updated installed helper and open its printed URL. Retain the project database to preserve activity and completed totals.
+
+Local reproduction confirmed that a healthy pre-timing backend could be reused after an update and omit all three timing fields. Replacement with the updated backend was independently verified with persisted completed timings. The exact reported Linux installation and literal `undefined` rendering have not been verified; those symptoms alone do not establish the machine's cause.
