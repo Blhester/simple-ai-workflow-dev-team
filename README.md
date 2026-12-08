@@ -19,7 +19,7 @@ On macOS or Linux, use the available Python 3.11+ command.
 python3 install.py
 ```
 
-The installer derives the source location from its own file, so it can also be launched from another working directory. It installs seven agents into `~/.codex/agents/` and the complete skill into `~/.agents/skills/dev-team/`. The `CODEX_HOME` environment variable changes the agent destination. An explicit `--codex-home` argument takes precedence.
+The installer derives the source location from its own file, so it can also be launched from another working directory. It installs eight agents into `~/.codex/agents/` and the complete skill into `~/.agents/skills/dev-team/`. The `CODEX_HOME` environment variable changes the agent destination. An explicit `--codex-home` argument takes precedence.
 
 For an isolated installation or another personal destination, pass paths explicitly.
 
@@ -29,9 +29,19 @@ python3 install.py --home "/path/to/test home" --codex-home "/path/to/test codex
 
 Start a fresh Codex chat in your application project and invoke `$dev-team`.
 
+## Documentation and completion
+
+The team includes Customer Rep, Domain Specialist, Architect, Implementer, QA, Documentation Specialist, Process Reviewer, and Evaluation Engineer. The coordinator assigns each role its scope and keeps the task record current.
+
+At feature completion, the Documentation Specialist reviews the actual implementation and complete change set, including relevant untracked files, against the request, decisions and verification evidence. It owns assigned changelog, README and related documentation paths; implementation defects go back to their responsible owner through the coordinator. It explains applicable additions, changes, fixes, removals and user impact, with current commands, options and migration steps where needed. It follows the project's changelog conventions, or creates `CHANGELOG.md` with an `Unreleased` section when none exists. Internal changes can leave accurate README files unchanged with an explicit no-impact assessment. Release, deployment and passing-test claims require evidence.
+
+Implementation QA comes first, followed by documentation review and independent QA of the combined implementation and documentation. The Documentation Specialist returns `DOCUMENTED`, `NEEDS CHANGES` or `BLOCKED`. Closure requires current `DOCUMENTED`, final QA `PASS`, Customer Rep `ALIGNED` and Process Reviewer `VERIFIED` verdicts with all required criteria covered. A relevant implementation correction reopens affected documentation review and QA before alignment or closure. Documentation-only tasks proceed directly to documentation review and combined QA.
+
+The Process Reviewer also assesses documentation accuracy and may revise the Documentation Specialist's instructions when a process finding supports an improvement, using the skill's existing validation, evaluation and installation procedure. See the [workflow skill](.agents/skills/dev-team/SKILL.md) for handoffs and [changelog](CHANGELOG.md) for unreleased changes.
+
 ## Live workplace
 
-The team includes a local 2D office showing reported activity from all seven roles. Working agents have lit monitors, gentle typing, and a speech bubble describing their current work. Inactive agents have dark monitors, no bubbles, and Zz. Stale and disconnected activity is labeled and displayed inactive.
+The team includes a local 2D office showing reported activity from all eight roles, including the Documentation Specialist. Working agents have lit monitors, gentle typing, and a speech bubble describing their current work. Inactive agents have dark monitors, no bubbles, and Zz. Stale and disconnected activity is labeled and displayed inactive.
 
 Invoking `$dev-team` automatically opens the workplace in a right-side Codex app panel when the app tool is available, or in your default browser from a terminal. The workflow creates a task run, opens its run-specific URL, and supplies reporting identities to agents. Healthy viewer servers are reused per project; stale registrations recover automatically. Browser window/tab reuse follows your browser's behavior. You can explicitly ask to keep the viewer closed.
 
@@ -54,6 +64,8 @@ The server binds to loopback and prints its URL. Keep the command running while 
 ## Updating and moving devices
 
 Pull validated team changes into the checkout and rerun the installer. Reinstallation verifies files and backs up changed destinations. Identical installations produce no new backup. Existing files at managed team destinations are replaced after backup. The installation record tracks owned files. Files retired from the source are backed up and removed when their installed contents still match the previous inventory. Locally modified retired files are preserved and reported. Other agents and skills are preserved.
+
+To adopt the Documentation Specialist in an existing installation, rerun the same installer command and start a fresh Codex chat. Installation updates the role files and workflow; active agents may retain cached instructions, so installation alone does not establish their uptake. Restart a running workplace server after updating its bundled role roster.
 
 The generated `installation.json` beside the installed skill records this computer's source checkout, Codex home, and skill directory. The Process Reviewer uses this local record to find the editable source. If you move the checkout, rerun the installer from its new location. Install separately on each computer so each record points to its own checkout. Keep the checkout available for later role rewrites.
 

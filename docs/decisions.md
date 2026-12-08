@@ -1,5 +1,9 @@
 # Current project decisions
 
+## D3 — Documentation at feature completion
+
+Current. Source is the customer's December 8, 2026 documentation-role request and DOC-01 through DOC-05 in `tasks/004-documentation-role/task.md`. The Documentation Specialist owns assigned changelog and documentation updates after reviewing the actual finished changes. Maintain affected README files and guides, explain applicable introduced/changed/removed behavior and user impact, and follow existing changelog conventions or use an `Unreleased` section. Documentation review is a completion gate and is refreshed after relevant implementation corrections. Release and verification claims require evidence. The portable team and office now include this eighth role.
+
 ## D1 — Explicit reported activity
 
 Current. Source is the live-workplace customer request and READY brief in `tasks/002-live-workplace/task.md`, WP-01 through WP-08. The office displays real reported work. Inactive workers always have dark monitors, no speech bubbles, and sleeping indicators. This supersedes the earlier concept's idle speech bubbles.

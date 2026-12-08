@@ -8,6 +8,8 @@ const vm = require('node:vm');
 
 const viewerSource = fs.readFileSync(path.join(__dirname,
   '../.agents/skills/dev-team/assets/workplace/workplace.js'), 'utf8');
+const expectedRoleNames = ['Customer Rep', 'Domain Specialist', 'Architect', 'Implementer', 'QA',
+  'Documentation Specialist', 'Process Reviewer', 'Evaluation Engineer'];
 
 // These DOM methods are the small subset used by the viewer. CSS appearance,
 // animation and actual browser networking remain covered by browser QA.
@@ -180,19 +182,37 @@ function assertAsleep(desk) {
   assert.equal(part(desk, 'bubble').textContent, '');
 }
 
-test('all seven role desks sleep before reports and when there are no runs', async () => {
+test('all role desks sleep before reports and when there are no runs', async () => {
   const viewer = createViewer();
-  assert.equal(viewer.desks.length, 7);
-  assert.equal(new Set(viewer.desks.map(desk => part(desk, 'role').textContent)).size, 7);
+  assert.equal(viewer.desks.length, expectedRoleNames.length);
+  assert.deepEqual(viewer.desks.map(desk => part(desk, 'role').textContent), expectedRoleNames);
   viewer.desks.forEach(assertAsleep);
   await viewer.poll(state([], { run: null, runs: [] }));
-  assert.equal(viewer.desks.length, 7);
+  assert.equal(viewer.desks.length, expectedRoleNames.length);
   viewer.desks.forEach(desk => {
     assertAsleep(desk);
     assert.equal(reportTime(desk), undefined);
     assert.equal(part(desk, 'report-time').textContent, 'No report yet');
   });
   assert.equal(viewer.get('empty-state').hidden, false);
+});
+
+test('the documentation specialist displays real activity and sleeps without a bubble after completion', async () => {
+  const viewer = createViewer();
+  const activity = 'Updating the removed-option migration guide';
+  await viewer.poll(state([worker('docs-one', { role: 'dev-team-documentation-specialist', activity })]));
+  const desk = viewer.desk('docs-one');
+  assert.equal(part(desk, 'role').textContent, 'Documentation Specialist');
+  assert.equal(desk.dataset.state, 'working');
+  assert.equal(part(desk, 'bubble').hidden, false);
+  assert.equal(part(desk, 'bubble-copy').textContent, activity);
+  assert.equal(viewer.desks.length, expectedRoleNames.length);
+  await viewer.poll(state([worker('docs-one', {
+    role: 'dev-team-documentation-specialist', state: 'idle', idle_reason: 'finished',
+    activity: null, lease_remaining_ms: 0
+  })]));
+  assert.equal(viewer.desk('docs-one'), desk);
+  assertAsleep(desk);
 });
 
 test('working activity is literal text and polling preserves desk and report time', async () => {
@@ -244,7 +264,7 @@ test('a fresh assignment changing QA to Architect updates the reused desk label'
   assert.equal(desk.dataset.state, 'working');
   assert.equal(part(desk, 'bubble-copy').textContent, 'Planning the new assignment');
   assert.equal(reportTime(desk).dateTime, nextTimestamp);
-  assert.equal(viewer.desks.length, 7);
+  assert.equal(viewer.desks.length, expectedRoleNames.length);
   const qaDesks = viewer.desks.filter(node => part(node, 'role').textContent === 'QA');
   assert.equal(qaDesks.length, 1);
   assertAsleep(qaDesks[0]);
@@ -259,7 +279,7 @@ test('two workers sharing a role retain distinct desks and independent states', 
   const first = viewer.desk('qa-one');
   const second = viewer.desk('qa-two');
   assert.notEqual(first, second);
-  assert.equal(viewer.desks.length, 8);
+  assert.equal(viewer.desks.length, expectedRoleNames.length + 1);
   assert.equal(part(first, 'role').textContent, 'QA');
   assert.equal(part(second, 'role').textContent, 'QA');
   assert.equal(part(first, 'bubble-copy').textContent, 'Testing the normal case');

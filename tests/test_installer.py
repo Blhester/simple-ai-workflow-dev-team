@@ -44,7 +44,8 @@ class InstallerTests(unittest.TestCase):
 
     def test_fresh_install_and_idempotent_reinstall(self):
         result = self.run_install()
-        self.assertEqual(result["roles"], 7)
+        self.assertEqual(result["roles"], len(installer.REQUIRED_ROLES))
+        self.assertTrue((self.codex / "agents/dev-team-documentation-specialist.toml").is_file())
         self.assertEqual(result["changed_files"], len(installer.source_files(self.source)[0]) + 1)
         metadata_path = self.home / ".agents/skills/dev-team/installation.json"
         metadata = json.loads(metadata_path.read_text())
@@ -83,6 +84,14 @@ class InstallerTests(unittest.TestCase):
             self.run_install()
         self.assertEqual(before, self.managed_snapshot())
 
+    def test_missing_documentation_role_changes_no_installed_files(self):
+        self.run_install()
+        before = self.managed_snapshot()
+        (self.source / ".codex/agents/dev-team-documentation-specialist.toml").unlink()
+        with self.assertRaisesRegex(ValueError, "missing required roles.*dev-team-documentation-specialist"):
+            self.run_install()
+        self.assertEqual(before, self.managed_snapshot())
+
     def test_runtime_caches_are_excluded_and_workplace_is_installed(self):
         cache = self.source / ".agents/skills/dev-team/scripts/__pycache__"
         cache.mkdir(parents=True, exist_ok=True)
@@ -97,7 +106,7 @@ class InstallerTests(unittest.TestCase):
             cwd=self.base, capture_output=True, text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(json.loads(result.stdout)["workers"]), 7)
+        self.assertEqual(len(json.loads(result.stdout)["workers"]), len(installer.REQUIRED_ROLES))
         self.assertEqual(self.run_install()["changed_files"], 0)
 
     def test_missing_workplace_asset_changes_no_installed_files(self):

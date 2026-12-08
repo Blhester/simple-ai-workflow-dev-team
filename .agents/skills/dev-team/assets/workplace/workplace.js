@@ -8,6 +8,7 @@
     ['dev-team-architect', 'Architect'],
     ['dev-team-implementer', 'Implementer'],
     ['dev-team-qa', 'QA'],
+    ['dev-team-documentation-specialist', 'Documentation Specialist'],
     ['dev-team-process-reviewer', 'Process Reviewer'],
     ['dev-team-evaluation-engineer', 'Evaluation Engineer']
   ];

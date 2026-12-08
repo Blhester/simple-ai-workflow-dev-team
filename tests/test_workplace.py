@@ -40,14 +40,29 @@ class WorkplaceTests(unittest.TestCase):
     def worker(self, worker_id="worker-1", now=1001):
         return next(worker for worker in workplace.snapshot(self.project, self.run, now)["workers"] if worker["worker_id"] == worker_id)
 
-    def test_empty_office_has_seven_sleeping_roles_and_no_invented_timestamps(self):
+    def test_empty_office_has_all_roles_sleeping_and_no_invented_timestamps(self):
         state = workplace.snapshot(self.project, self.run, now=1000)
-        self.assertEqual(len(state["workers"]), 7)
+        expected_roles = {path.stem for path in (ROOT / ".codex/agents").glob("dev-team-*.toml")}
+        self.assertEqual(set(workplace.ROLES), expected_roles)
+        self.assertEqual({worker["role"] for worker in state["workers"]}, expected_roles)
+        self.assertEqual(len(state["workers"]), len(expected_roles))
         for worker in state["workers"]:
             self.assertEqual(worker["state"], "idle")
             self.assertIsNone(worker["activity"])
             self.assertIsNone(worker["updated_at"])
             self.assertEqual(worker["idle_reason"], "never_started")
+
+    def test_documentation_specialist_reports_work_and_returns_to_sleep(self):
+        self.report(role="dev-team-documentation-specialist", message="Reviewing changelog and README changes")
+        active = self.worker()
+        self.assertEqual(active["role"], "dev-team-documentation-specialist")
+        self.assertEqual(active["state"], "working")
+        self.assertEqual(active["activity"], "Reviewing changelog and README changes")
+        self.report("idle", now=1010)
+        inactive = self.worker(now=1011)
+        self.assertEqual(inactive["state"], "idle")
+        self.assertIsNone(inactive["activity"])
+        self.assertEqual(inactive["idle_reason"], "finished")
 
     def test_start_progress_idle_and_terminal_progress_guard(self):
         self.report()
@@ -111,7 +126,7 @@ class WorkplaceTests(unittest.TestCase):
         self.report(worker_id="qa-one")
         self.report(worker_id="qa-two")
         state = workplace.snapshot(self.project, self.run, now=1001)
-        self.assertEqual(len(state["workers"]), 8)
+        self.assertEqual(len(state["workers"]), len(workplace.ROLES) + 1)
         instances = [worker for worker in state["workers"] if worker["role"] == "dev-team-qa"]
         self.assertEqual({worker["worker_id"] for worker in instances}, {"qa-one", "qa-two"})
 

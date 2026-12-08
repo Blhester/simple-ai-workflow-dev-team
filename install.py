@@ -20,7 +20,7 @@ except ModuleNotFoundError:
 
 REQUIRED_ROLES = {
     "dev-team-architect", "dev-team-customer-rep", "dev-team-domain-specialist",
-    "dev-team-evaluation-engineer", "dev-team-implementer",
+    "dev-team-evaluation-engineer", "dev-team-implementer", "dev-team-documentation-specialist",
     "dev-team-process-reviewer", "dev-team-qa",
 }
 UNCHECKED = object()
