@@ -35,6 +35,25 @@ The workflow now requires an explicit, role-specific brief for each new assignme
 
 Same-role, same-scope continuations receive a bounded update; a changed role, task or stale context requires a fresh assignment. Prior inspection helps focus the work while recipients still check relevant sources and freshness; QA retains applicable original customer evidence and independently verifies the expected behavior. If fresh context is unavailable, the coordinator discloses that limitation. This is workflow guidance rather than runtime enforcement, and it makes no measured savings claim. See the [handoff checklist](.agents/skills/dev-team/SKILL.md#role-specific-handoffs). To adopt the guidance in an existing installation, update the checkout, rerun the installer and start a fresh Codex chat.
 
+## Role model and reasoning profile
+
+The eight installed role definitions pin the following model and reasoning level:
+
+| Roles | Model | Reasoning |
+| --- | --- | --- |
+| Customer Rep, Domain Specialist, Architect, Implementer, Documentation Specialist, Process Reviewer, Evaluation Engineer | `gpt-6-luna` | High |
+| QA | `gpt-6.1-terra` | High |
+
+Nested helpers use Luna/High by default; QA work uses Terra/High. The workflow does not automatically escalate to Sol or Astra, raise the reasoning level, or substitute another model on retries or fallback. If a configured model is unavailable, the coordinator reports the limitation.
+
+The eight role files do not select the main coordinating chat's model. To start a new CLI chat with this profile, select Luna and High explicitly:
+
+```sh
+codex -m gpt-6-luna -c model_reasoning_effort='"high"'
+```
+
+In the Codex client, choose Luna and High before starting the chat. An already-running chat is not changed by installing the role files. To adopt updated role settings, update this checkout, rerun `python install.py` on Windows or `python3 install.py` on macOS/Linux, and start a fresh Codex chat. Installation confirms file synchronization, not active model uptake; use observed session metadata when confirming a role's active model and reasoning level. See the [budget profile instructions](.agents/skills/dev-team/SKILL.md#budget-model-profile).
+
 ## Documentation and completion
 
 The team includes Customer Rep, Domain Specialist, Architect, Implementer, QA, Documentation Specialist, Process Reviewer, and Evaluation Engineer. The coordinator assigns each role its scope and keeps the task record current.

@@ -1,5 +1,9 @@
 # Current project decisions
 
+## D9 — Customer-selected Luna/Terra budget profile
+
+Current. Source is the December 9, 2026 request in `tasks/010-budget-model-profile/task.md`. Pin the seven non-QA roles to `gpt-6-luna` and QA to `gpt-6.1-terra`; explicitly set High reasoning for all eight as the coordinator's delegated implementation decision. Preserve role instructions. Nested helpers, retries and process recovery must not automatically switch to Sol/Astra or increase reasoning; a later explicit user instruction is required to change the profile. If a configured model is unavailable, disclose the limitation instead of substituting one. The main coordinating chat needs Luna/High selected in Codex; role files cannot switch its active model. Do not change unrelated global defaults or claim activation from installed files alone. No measured savings or comparative accuracy claim is made.
+
 ## D8 — Explicit role-specific handoffs
 
 Current. Source is the December 9, 2026 customer request in `tasks/009-role-scoped-handoffs/task.md`. This strengthens the former preference for fresh scoped contexts into an explicit handoff contract. New assignments use a fresh context (`fork_turns: "none"` when supported), relevant customer requirements and expected behavior, prior inspected artifacts/findings/checks with freshness, precise remaining work and ownership, targeted evidence references and an expected return. Omitted fork options must not silently inherit full history. Same-role, same-scope continuations use bounded deltas; unrelated or stale contexts start fresh. Condensing must retain material customer evidence and independent QA responsibilities. This applies to nested delegation. No model selection, runtime enforcement or measured credit-savings claim is introduced.
