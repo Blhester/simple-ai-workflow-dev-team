@@ -1,5 +1,9 @@
 # Current project decisions
 
+## D8 — Explicit role-specific handoffs
+
+Current. Source is the December 9, 2026 customer request in `tasks/009-role-scoped-handoffs/task.md`. This strengthens the former preference for fresh scoped contexts into an explicit handoff contract. New assignments use a fresh context (`fork_turns: "none"` when supported), relevant customer requirements and expected behavior, prior inspected artifacts/findings/checks with freshness, precise remaining work and ownership, targeted evidence references and an expected return. Omitted fork options must not silently inherit full history. Same-role, same-scope continuations use bounded deltas; unrelated or stale contexts start fresh. Condensing must retain material customer evidence and independent QA responsibilities. This applies to nested delegation. No model selection, runtime enforcement or measured credit-savings claim is introduced.
+
 ## D7 — Model-priced API-equivalent dollar estimates
 
 Current. Source is the task008 dollar-display request and subscription answer. This supersedes D6's earlier pricing exclusion only for this requested feature; token attribution and unknown-coverage rules still apply. Dollars are Standard API-equivalent USD estimates from reported per-response model/context and disjoint ordinary input, cached reads, cache-write lifetimes and output. They are not actual subscription charges. Use current official Standard rates with provenance and a bounded daily refresh; retain a validated stale fallback explicitly and pin a full rate snapshot per run. Missing model/rates/category evidence stays unpriced; keep a defensible priced subtotal distinct from the remainder. Display primary task dollars and negative-dollar estimates beneath actual agents, and supply the same qualified figures to review roles. No budget or automatic spending stop is authorized by this addition.

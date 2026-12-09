@@ -29,6 +29,12 @@ python3 install.py --home "/path/to/test home" --codex-home "/path/to/test codex
 
 Start a fresh Codex chat in your application project and invoke `$dev-team`.
 
+## Role handoffs
+
+The workflow now requires an explicit, role-specific brief for each new assignment, including nested delegations. Where the spawning tool supports it, the coordinator sets `fork_turns: "none"` explicitly; an omitted option can inherit the whole chat. Each brief contains the relevant customer requirements and expected behavior, assigned scope, paths and findings already inspected, actual checks and their results with revision or working-tree freshness, precise remaining work, targeted evidence references and the expected return. Reported findings, verified facts, assumptions and unknowns stay distinct. Full conversations, previous model context and entire task records do not replace this brief.
+
+Same-role, same-scope continuations receive a bounded update; a changed role, task or stale context requires a fresh assignment. Prior inspection helps focus the work while recipients still check relevant sources and freshness; QA retains applicable original customer evidence and independently verifies the expected behavior. If fresh context is unavailable, the coordinator discloses that limitation. This is workflow guidance rather than runtime enforcement, and it makes no measured savings claim. See the [handoff checklist](.agents/skills/dev-team/SKILL.md#role-specific-handoffs). To adopt the guidance in an existing installation, update the checkout, rerun the installer and start a fresh Codex chat.
+
 ## Documentation and completion
 
 The team includes Customer Rep, Domain Specialist, Architect, Implementer, QA, Documentation Specialist, Process Reviewer, and Evaluation Engineer. The coordinator assigns each role its scope and keeps the task record current.

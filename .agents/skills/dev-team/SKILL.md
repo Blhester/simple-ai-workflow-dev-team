@@ -36,7 +36,21 @@ Activity metadata and usage identity are separate. A report's `--worker` names t
 
 Keep dependent stages in order. Parallelize genuinely independent work when the benefit is clear. Give concurrent writers disjoint paths or separate worktrees and review the combined change before final QA.
 
-Prefer fresh role contexts with a scoped brief, the relevant original request and answers, criteria, assigned paths and actual evidence. Include additional conversation history only when it is needed for the assignment; do not fork the entire chat by default.
+## Role-specific handoffs
+
+Give each recipient a self-contained brief for its assigned role and scope, including nested delegations. For a new assignment, explicitly use `fork_turns: "none"` when the spawning tool supports it; omitting the option can inherit the whole chat. Do not pass the full conversation, previous model context, unrelated tasks, or an entire task record as a substitute for the brief. If context isolation is unavailable, disclose that limitation rather than claiming a fresh context. Never silently fall back to a full-history fork.
+
+Include only the applicable parts of this handoff packet:
+
+- **Goal and requirements:** receiving role, concrete outcome, relevant original customer wording or answers, criterion IDs with their actual expected behavior, constraints and decisions. Preserve material requirements and unresolved contradictions when condensing.
+- **Already inspected:** relevant paths and sections or symbols, what was found or changed, checks actually run and their results, and the revision or working-tree state those findings describe. Label reported findings, independently verified facts, assumptions and unknowns distinctly. Do not describe an uninspected file or a proposed check as completed work.
+- **Next work:** precise remaining steps, assigned read/write scope and ownership, dependencies, and what requires clarification. State that other workers' edits must be preserved.
+- **Evidence to consult:** targeted artifact paths, task-record sections, diff baseline or short excerpts needed for this role. Keep long logs, transcripts and unrelated history out of the prompt; open additional evidence only when a concrete question or verification requires it.
+- **Return and reporting:** requested artifact or verdict, concise findings, changed paths, actual checks/results and remaining blockers or next handoff. Supply the run, worker and fresh assignment IDs plus reporting script/project when tracking is active.
+
+Reuse an existing agent only for a continuation of the same role and scope. Send the changed requirements, files, findings and next action as a bounded delta; start fresh when changing roles/tasks or when its context is stale or contains substantial unrelated work. Do not resend its entire prior conversation. Record material handoff findings in the existing task record so a fresh recipient can consult the relevant section.
+
+Prior inspection helps the recipient focus; it does not replace its responsibility to inspect relevant code, verify freshness, or independently test the assigned outcome. QA must receive the applicable original customer evidence and expected behavior, not just the implementer's interpretation or passing-test claim. Documentation needs the complete change-set scope and actual verification references, not a pasted implementation transcript. Process and evaluation reviewers receive the incident or comparison evidence relevant to their question, with fuller history consulted only when needed to establish a finding. Return concise results instead of copying raw tool output back into the coordinating chat.
 
 ## Accuracy handbacks and process review
 
