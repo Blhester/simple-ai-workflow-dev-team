@@ -354,8 +354,82 @@ class TokenUsageTests(unittest.TestCase):
         self.write(inherited, own, completed())
         self.collect()
         self.assertEqual(self.summary()["contributors"][0]["models"], ["test-model"])
+        contributor = self.summary()["contributors"][0]
+        self.assertEqual(contributor["reasoning_efforts"], [])
+        self.assertTrue(any("unavailable" in reason for reason in contributor["metadata_reasons"]))
         packet = usage.review_packet(self.project, "run")
         self.assertEqual(packet["usage"]["contributors"][0]["models"], ["test-model"])
+
+    def test_observed_turn_context_metadata_is_owned_and_kept_separate_from_response_models(self):
+        self.bind()
+        context = {"type": "turn_context", "payload": {"turn_id": TURN, "model": "context-model", "effort": "high"}}
+        response_record = response()
+        response_record["payload"]["model"] = "response-model"
+        self.write({"type": "session_meta", "payload": {"id": PARENT}}, context, response_record)
+        self.collect()
+        contributor = self.summary()["contributors"][0]
+        self.assertEqual(contributor["models"], ["response-model"])
+        self.assertEqual(contributor["reasoning_efforts"], ["high"])
+        self.assertEqual(contributor["execution_contexts"], [
+            {"model": "context-model", "reasoning_effort": "high", "source": "turn_context"}])
+        self.assertEqual(contributor["metadata_reasons"], [])
+
+    def test_unverified_or_foreign_turn_context_cannot_enrich_execution_metadata(self):
+        self.log = self.log.parent / "unidentified-session.jsonl"
+        self.log.touch()
+        self.bind()
+        own = {"type": "turn_context", "payload": {"turn_id": TURN, "model": "own", "effort": "high"}}
+        foreign = {"type": "turn_context", "payload": {"turn_id": NEXT, "model": "foreign", "effort": "low"}}
+        self.write(own, foreign, response())
+        self.collect()
+        self.assertEqual(self.summary()["contributors"][0]["execution_contexts"], [])
+        self.assertEqual(self.summary()["contributors"][0]["metadata_reasons"], [])
+
+        # A turn context is not sufficient evidence without an owned structured response.
+        other_thread = PARENT
+        other_turn = NEXT
+        other_log = self.log.parent / f"rollout-{other_thread}.jsonl"
+        other_log.touch()
+        usage.bind(self.project, "metadata-only", "metadata-only", other_thread, other_turn, other_log)
+        other_log.write_text(json.dumps({"type": "turn_context", "payload": {
+            "turn_id": other_turn, "model": "unconfirmed", "effort": "high"}}) + "\n")
+        before = usage.checkpoint(self.project, "metadata-only", "progress", "before metadata-only collection", 0)
+        self.collect()
+        after = usage.checkpoint(self.project, "metadata-only", "progress", "after metadata-only collection", 0)
+        self.assertEqual(before["totals"], after["totals"])
+        self.assertEqual(before["signal"], after["signal"])
+        self.assertEqual(before["tokens_since_previous"], after["tokens_since_previous"])
+        self.assertEqual(self.summary()["totals"]["total_tokens"], 25)
+        self.assertEqual(usage.summary(self.project, "metadata-only")["contributors"][0]["execution_contexts"], [])
+
+    def test_mixed_and_unknown_observed_effort_is_explicit_without_inference(self):
+        self.bind()
+        self.write(response(),
+                   {"type": "turn_context", "payload": {"turn_id": TURN, "model": "context-model", "effort": "high"}},
+                   {"type": "turn_context", "payload": {"turn_id": TURN, "model": "context-model", "effort": "low"}},
+                   {"type": "turn_context", "payload": {"turn_id": TURN, "model": "context-model"}})
+        self.collect()
+        contributor = self.summary()["contributors"][0]
+        self.assertEqual(contributor["reasoning_efforts"], ["high", "low"])
+        self.assertEqual(len(contributor["execution_contexts"]), 2)
+        self.assertTrue(any("mixed" in reason for reason in contributor["metadata_reasons"]))
+        self.assertTrue(any("incomplete" in reason for reason in contributor["metadata_reasons"]))
+        self.assertEqual(contributor["models"], [])
+        self.assertEqual(self.summary()["totals"]["total_tokens"], 25)
+
+    def test_context_before_late_response_survives_bounded_collection(self):
+        self.bind()
+        context = {"type": "turn_context", "payload": {"turn_id": TURN, "model": "context-model", "effort": "high"}}
+        self.write(context, *({"type": "unrelated", "payload": {"marker": index}} for index in range(30)), response())
+        self.collect(512)
+        with closing(usage._database(create=False)) as db:
+            self.assertTrue(json.loads(db.execute("SELECT pending_contexts FROM bindings").fetchone()[0]))
+        for unused in range(20):
+            self.collect(512)
+        contributor = self.summary()["contributors"][0]
+        self.assertEqual(contributor["reasoning_efforts"], ["high"])
+        self.assertEqual(contributor["execution_contexts"][0]["model"], "context-model")
+        self.assertEqual(self.summary()["totals"]["total_tokens"], 25)
 
     def test_response_metadata_retains_each_actual_model_and_nested_ttl(self):
         self.bind()
@@ -544,17 +618,25 @@ class TokenUsageTests(unittest.TestCase):
         record["payload"]["model"] = "historical-model"
         record["payload"]["usage"]["input_tokens_details"] = {
             "cache_write_tokens": 4, "cache_write_tokens_details": {"ttl_30m_tokens": 3, "ttl_12h_tokens": 1}}
-        self.write(*({"type": "unrelated", "payload": {"marker": index}} for index in range(25)), record, completed())
+        self.write(*({"type": "unrelated", "payload": {"marker": index}} for index in range(25)),
+                   {"type": "turn_context", "payload": {"turn_id": TURN, "model": "context-model", "effort": "high"}},
+                   record, completed())
         self.collect()
         with closing(usage._database()) as db, db:
             db.execute("ALTER TABLE responses DROP COLUMN pricing_metadata")
+            for name in ("reasoning_efforts", "execution_contexts", "metadata_reasons", "pending_contexts"):
+                db.execute(f"ALTER TABLE bindings DROP COLUMN {name}")
             before = tuple(db.execute("SELECT totals,observed,completed FROM bindings").fetchone())
             cursor = db.execute("SELECT cursor FROM bindings").fetchone()[0]
         rows = usage.response_rows(self.project, "run")
         self.assertIsNone(rows[0]["pricing_metadata"])
+        old_summary = usage.summary(self.project, "run")
+        self.assertEqual(old_summary["contributors"][0]["reasoning_efforts"], [])
+        self.assertEqual(old_summary["contributors"][0]["execution_contexts"], [])
         with closing(usage._database(create=False)) as db:
             self.assertEqual(db.execute("SELECT cursor FROM bindings").fetchone()[0], cursor)
             self.assertNotIn("pricing_metadata", [row["name"] for row in db.execute("PRAGMA table_info(responses)")])
+            self.assertNotIn("execution_contexts", [row["name"] for row in db.execute("PRAGMA table_info(bindings)")])
         self.collect(1024)
         with closing(usage._database(create=False)) as db:
             after_cursor = db.execute("SELECT cursor FROM bindings").fetchone()[0]
@@ -573,6 +655,9 @@ class TokenUsageTests(unittest.TestCase):
         row = restarted.response_rows(self.project, "run")[0]
         self.assertEqual(row["pricing_metadata"]["model"], "historical-model")
         self.assertEqual(row["pricing_metadata"]["ttl_30m_tokens"], 3)
+        self.assertEqual(self.summary()["contributors"][0]["reasoning_efforts"], ["high"])
+        self.assertEqual(self.summary()["contributors"][0]["execution_contexts"], [
+            {"model": "context-model", "reasoning_effort": "high", "source": "turn_context"}])
         self.assertEqual(self.summary()["totals"]["total_tokens"], 25)
         with closing(usage._database(create=False)) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM responses").fetchone()[0], 1)

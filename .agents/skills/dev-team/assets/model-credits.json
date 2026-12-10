@@ -1,0 +1,51 @@
+{
+  "basis": "codex-standard-credit-equivalent",
+  "fetched_at": "2026-12-09T13:45:21.025745Z",
+  "models": {
+    "gpt-5.6-luna": {
+      "cached_input": "0.5",
+      "input": "5",
+      "output": "30"
+    },
+    "gpt-6-astra": {
+      "cached_input": "25",
+      "input": "250",
+      "output": "1250"
+    },
+    "gpt-6-luna": {
+      "cached_input": "0.25",
+      "input": "2.5",
+      "output": "12.5"
+    },
+    "gpt-6-sol": {
+      "cached_input": "5",
+      "input": "50",
+      "output": "250"
+    },
+    "gpt-6.1-sol": {
+      "cached_input": "2.5",
+      "input": "50",
+      "output": "250"
+    },
+    "gpt-6.1-terra": {
+      "cached_input": "1.25",
+      "input": "25",
+      "output": "125"
+    },
+    "gpt-6.2-astra": {
+      "cached_input": "10",
+      "input": "200",
+      "output": "1000"
+    },
+    "gpt-6.2-sol": {
+      "cached_input": "2.5",
+      "input": "50",
+      "output": "250"
+    }
+  },
+  "schema_version": 1,
+  "source_sha256": "47d3020676af6c209434243a08ce833a451f40f6729e03f6cfb2cd76f8ba09c4",
+  "source_url": "https://learn.chatgpt.com/docs/pricing.md",
+  "unit": "credits",
+  "unit_tokens": 1000000
+}

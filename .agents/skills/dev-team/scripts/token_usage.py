@@ -24,7 +24,10 @@ CREATE TABLE IF NOT EXISTS bindings (
  discard INTEGER NOT NULL DEFAULT 0, completed INTEGER NOT NULL DEFAULT 0,
  observed INTEGER NOT NULL DEFAULT 0, totals TEXT NOT NULL DEFAULT '{}',
  baseline TEXT, reasons TEXT NOT NULL DEFAULT '[]', last_sync REAL,
- source_identity TEXT, models TEXT NOT NULL DEFAULT '[]', UNIQUE(thread_id, turn_id)
+ source_identity TEXT, models TEXT NOT NULL DEFAULT '[]',
+ reasoning_efforts TEXT NOT NULL DEFAULT '[]', execution_contexts TEXT NOT NULL DEFAULT '[]',
+ metadata_reasons TEXT NOT NULL DEFAULT '[]', pending_contexts TEXT NOT NULL DEFAULT '[]',
+ UNIQUE(thread_id, turn_id)
 );
 CREATE TABLE IF NOT EXISTS unavailable (
  project TEXT NOT NULL, run_id TEXT NOT NULL, worker_id TEXT NOT NULL,
@@ -85,12 +88,22 @@ def _database(create=True):
         db.execute("PRAGMA journal_mode=WAL")
         db.executescript(SCHEMA)
         db.execute("BEGIN IMMEDIATE")
-        if "models" not in {row["name"] for row in db.execute("PRAGMA table_info(bindings)")}:
+        binding_columns = {row["name"] for row in db.execute("PRAGMA table_info(bindings)")}
+        if "models" not in binding_columns:
             db.execute("ALTER TABLE bindings ADD COLUMN models TEXT NOT NULL DEFAULT '[]'")
+        replay_metadata = False
+        for name in ("reasoning_efforts", "execution_contexts", "metadata_reasons", "pending_contexts"):
+            if name not in binding_columns:
+                db.execute(f"ALTER TABLE bindings ADD COLUMN {name} TEXT NOT NULL DEFAULT '[]'")
+                replay_metadata = True
         if "pricing_metadata" not in {row["name"] for row in db.execute("PRAGMA table_info(responses)")}:
             db.execute("ALTER TABLE responses ADD COLUMN pricing_metadata TEXT")
             # One-time bounded dedup replay enriches historical responses. Clear
             # the cursor signature too; a stale guard would falsely imply damage.
+            db.execute("UPDATE bindings SET cursor=0,discard=0,source_identity=NULL WHERE adapter='structured'")
+        elif replay_metadata:
+            # Replay structured sources once, within ordinary per-poll byte limits.
+            # Response IDs deduplicate token totals while turn_context enriches metadata.
             db.execute("UPDATE bindings SET cursor=0,discard=0,source_identity=NULL WHERE adapter='structured'")
         db.commit()
     return db
@@ -358,6 +371,36 @@ def _reason(state, message):
         state["reasons"].append(message)
 
 
+def _metadata_reason(state, message):
+    if message not in state["metadata_reasons"] and len(state["metadata_reasons"]) < 16:
+        state["metadata_reasons"].append(message)
+
+
+def _own_execution_context(state, payload):
+    model, effort = payload.get("model"), payload.get("effort")
+    if model is not None and (not isinstance(model, str) or not model.strip() or len(model) > 512):
+        _metadata_reason(state, "Invalid model in owned turn context")
+        model = None
+    if effort is not None and (not isinstance(effort, str) or not effort.strip() or len(effort) > 128):
+        _metadata_reason(state, "Invalid reasoning effort in owned turn context")
+        effort = None
+    unavailable = "Observed reasoning effort is unavailable in owned turn context"
+    if effort is not None:
+        state["metadata_reasons"] = [reason for reason in state["metadata_reasons"] if reason != unavailable]
+        if effort.strip() not in state["reasoning_efforts"] and len(state["reasoning_efforts"]) < 16:
+            state["reasoning_efforts"].append(effort.strip())
+    if model is None or effort is None:
+        _metadata_reason(state, "Owned turn context has incomplete execution metadata")
+    if model is not None and effort is not None:
+        context = {"model": model.strip(), "reasoning_effort": effort.strip(), "source": "turn_context"}
+        if context not in state["execution_contexts"] and len(state["execution_contexts"]) < 16:
+            state["execution_contexts"].append(context)
+        elif context not in state["execution_contexts"]:
+            _metadata_reason(state, "Observed execution metadata exceeded the retained context limit")
+        if len(state["execution_contexts"]) > 1:
+            _metadata_reason(state, "Multiple observed turn contexts; execution metadata is mixed")
+
+
 def _record(db, state, record, position):
     kind, payload = _payload(record)
     if kind == "token_usage_record" and (
@@ -365,6 +408,25 @@ def _record(db, state, record, position):
         return  # Establish ownership before changing any adapter/accounting state.
     if kind == "task_complete" and state["turn_id"] in {payload.get("turn_id"), payload.get("root_turn_id")}:
         state["completed"] = 1
+    if kind == "turn_context":
+        turn = payload.get("turn_id") or payload.get("id")
+        if (turn == state["turn_id"] and state.get("_verified_source", False)
+                and state["adapter"] in {"auto", "legacy", "structured"}):
+            if state.get("_structured_seen", False):
+                _own_execution_context(state, payload)
+            else:
+                candidate = {}
+                for key, limit in (("model", 512), ("effort", 128)):
+                    value = payload.get(key)
+                    if value is not None and (not isinstance(value, str) or not value.strip() or len(value) > limit):
+                        _metadata_reason(state, f"Invalid {key} in owned turn context")
+                        value = None
+                    candidate[key] = value
+                if candidate not in state["pending_contexts"]:
+                    if len(state["pending_contexts"]) < 16:
+                        state["pending_contexts"].append(candidate)
+                    else:
+                        _metadata_reason(state, "Pending execution metadata exceeded the retained context limit")
     if state["adapter"] == "legacy" and position > state["registered_end"] and kind in {"turn_context", "task_started"}:
         turn = payload.get("turn_id") or payload.get("id")
         if turn and turn != state["turn_id"]:
@@ -389,6 +451,10 @@ def _record(db, state, record, position):
         except (ValueError, TypeError) as error:
             _reason(state, f"Malformed owned response usage: {error}")
             return
+        state["_structured_seen"] = True
+        for context in state["pending_contexts"]:
+            _own_execution_context(state, context)
+        state["pending_contexts"] = []
         prior = db.execute("SELECT * FROM responses WHERE thread_id=? AND response_id=?", (state["thread_id"], response)).fetchone()
         encoded = json.dumps(usage, sort_keys=True)
         metadata = _pricing_metadata(payload, usage)
@@ -461,9 +527,17 @@ def _record(db, state, record, position):
 
 def _collect_source(db, row, maximum):
     state = dict(row)
-    for key in ("totals", "reasons", "baseline", "models"):
+    for key in ("totals", "reasons", "baseline", "models", "reasoning_efforts", "execution_contexts", "metadata_reasons", "pending_contexts"):
         state[key] = json.loads(state[key]) if state[key] is not None else None
+    for key in ("reasoning_efforts", "execution_contexts", "metadata_reasons", "pending_contexts"):
+        state[key] = state[key] or []
     path = Path(state["session_path"])
+    try:
+        path.relative_to((_home() / "sessions").resolve())
+        under_sessions = True
+    except ValueError:
+        under_sessions = False
+    state["_verified_source"] = under_sessions and state["thread_id"] in path.name and path.suffix == ".jsonl"
     bytes_read = 0
     try:
         stat = path.stat()
@@ -529,6 +603,8 @@ def _collect_source(db, row, maximum):
             state["baseline"] = None
             _reason(state, "Legacy cumulative coverage starts at a registration baseline; earlier turn usage is unknown")
             _reason(state, LEGACY_PROVISIONAL)
+        if state["completed"] and state["adapter"] == "structured" and not state["reasoning_efforts"]:
+            _metadata_reason(state, "Observed reasoning effort is unavailable in owned turn context")
         consumed = state["cursor"] - start
         tail = (guard + chunk[:consumed])[-16:]
         marker = {"file": identity}
@@ -543,10 +619,12 @@ def _collect_source(db, row, maximum):
         state["last_sync"] = time.time()
     except OSError as error:
         _reason(state, f"Session source is unreadable: {type(error).__name__}")
-    db.execute("UPDATE bindings SET adapter=?,cursor=?,discard=?,completed=?,observed=?,totals=?,baseline=?,reasons=?,last_sync=?,source_identity=?,models=? WHERE id=?",
+    db.execute("UPDATE bindings SET adapter=?,cursor=?,discard=?,completed=?,observed=?,totals=?,baseline=?,reasons=?,last_sync=?,source_identity=?,models=?,reasoning_efforts=?,execution_contexts=?,metadata_reasons=?,pending_contexts=? WHERE id=?",
                (state["adapter"], state["cursor"], state["discard"], state["completed"], state["observed"],
                 json.dumps(state["totals"]), json.dumps(state["baseline"]) if state["baseline"] is not None else None,
-                json.dumps(state["reasons"]), state["last_sync"], state["source_identity"], json.dumps(sorted(state["models"])), state["id"]))
+                json.dumps(state["reasons"]), state["last_sync"], state["source_identity"], json.dumps(sorted(state["models"])),
+                json.dumps(sorted(state["reasoning_efforts"])), json.dumps(state["execution_contexts"], sort_keys=True),
+                json.dumps(state["metadata_reasons"]), json.dumps(state["pending_contexts"]), state["id"]))
     return bytes_read
 
 
@@ -583,7 +661,10 @@ def _contributor(row):
     return {"worker_id": row["worker_id"], "thread_id": row["thread_id"], "turn_id": row["turn_id"],
             "status": status, "adapter": row["adapter"], "totals": totals,
             "last_sync_at": _iso(row["last_sync"]), "reasons": reasons,
-            "models": json.loads(row["models"]) if "models" in row.keys() else []}
+            "models": json.loads(row["models"]) if "models" in row.keys() else [],
+            "reasoning_efforts": json.loads(row["reasoning_efforts"]) if "reasoning_efforts" in row.keys() else [],
+            "execution_contexts": json.loads(row["execution_contexts"]) if "execution_contexts" in row.keys() else [],
+            "metadata_reasons": json.loads(row["metadata_reasons"]) if "metadata_reasons" in row.keys() else []}
 
 
 def response_rows(project, run_id):

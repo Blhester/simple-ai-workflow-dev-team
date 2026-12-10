@@ -21,8 +21,28 @@
         <select id="run-select"></select>
       </div>
     </header>
-    <section id="run-cost" class="run-cost" aria-label="Task dollar estimate" hidden>
-      <p class="cost-label">Task · Standard API-equivalent USD <strong>ESTIMATE</strong></p>
+    <section id="run-credits" class="run-credits" aria-label="Task credit estimate" hidden>
+      <p class="cost-label">Task · Estimated credits · Standard rates <strong>ESTIMATE</strong></p>
+      <p id="credit-total" class="cost-total">Unavailable</p>
+      <p id="credit-coverage" class="cost-note"></p>
+      <p class="cost-note">A Standard rate card comparison, not an actual account debit. Unknown contributors are not zero.</p>
+      <p id="credit-note" class="cost-note"></p>
+      <div class="contributor-table-wrap">
+        <table id="credit-contributors" class="contributor-table">
+          <caption>Financial contributors · each amount is included once in the task total.</caption>
+          <thead><tr><th scope="col">Contributor</th><th scope="col">Model</th><th scope="col">Reasoning</th><th scope="col">Credits</th><th scope="col">API USD estimate</th></tr></thead>
+          <tbody id="credit-rows"></tbody>
+        </table>
+      </div>
+      <p id="credit-desk-note" class="cost-note">Desk estimates repeat these contributions for convenience; they are not additional amounts.</p>
+      <details id="credit-details" class="cost-details">
+        <summary>Credit pricing details</summary>
+        <p id="credit-reasons" class="cost-note"></p>
+        <p id="credit-provenance" class="cost-note"></p>
+      </details>
+    </section>
+    <section id="run-cost" class="run-cost" aria-label="Task API dollar estimate" hidden>
+      <p class="cost-label">Secondary · Standard API-equivalent USD estimate <strong>ESTIMATE</strong></p>
       <p id="cost-total" class="cost-total">Unavailable</p>
       <p id="cost-coverage" class="cost-note"></p>
       <p class="cost-note">An estimate using published Standard API rates; this is not your subscription charge.</p>

@@ -326,10 +326,15 @@ class WorkplaceTests(unittest.TestCase):
         copied_rates = copied_script.parent.parent / "assets/model-pricing.json"
         copied_rates.parent.mkdir(parents=True)
         shutil.copyfile(SCRIPT.parent.parent / "assets/model-pricing.json", copied_rates)
+        copied_credit_script = copied_script.with_name("model_credits.py")
+        copied_credit_rates = copied_rates.with_name("model-credits.json")
+        shutil.copyfile(SCRIPT.with_name("model_credits.py"), copied_credit_script)
+        shutil.copyfile(SCRIPT.parent.parent / "assets/model-credits.json", copied_credit_rates)
 
         def revision():
             return hashlib.sha256(b"\0".join(path.read_bytes() for path in
-                (copied_script, copied_script.with_name("token_usage.py"), copied_script.with_name("model_pricing.py"), copied_rates))).hexdigest()
+                (copied_script, copied_script.with_name("token_usage.py"), copied_script.with_name("model_pricing.py"), copied_rates,
+                 copied_credit_script, copied_credit_rates))).hexdigest()
 
         def launch():
             process = subprocess.Popen(

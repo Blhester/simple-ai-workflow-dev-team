@@ -749,15 +749,49 @@ function costUsage(overrides = {}) {
       source_sha256: 'a'.repeat(64), pinned_at: nextTimestamp, stale: false }, ...overrides };
 }
 
-test('dollars are primary, cached context is explained, and each actual worker uses its server aggregate', async () => {
+function execution(overrides = {}) {
+  return { models: ['gpt-6-luna'], reasoning_efforts: ['high'], model_source: 'observed',
+    reasoning_source: 'observed', configured_model: null, configured_reasoning_effort: null, reasons: [], ...overrides };
+}
+
+function creditRow(workerId, label, overrides = {}) {
+  return { worker_id: workerId, label, kind: 'agent', credit_status: 'complete', usd_status: 'complete',
+    priced_subtotal_credits: '0.1', priced_subtotal_usd: '0.02', displayed_credits: '0.1', displayed_usd: '0.02',
+    total_tokens: 100, execution: execution(), ...overrides };
+}
+
+function creditUsage(overrides = {}) {
+  const rows = [
+    creditRow('qa-one', 'qa-one', { execution: execution({ model_source: 'configured', reasoning_source: 'configured',
+      models: [], reasoning_efforts: [], configured_model: 'gpt-6-luna', configured_reasoning_effort: 'high' }) }),
+    creditRow('main-chat', 'Coordinator · main chat', { kind: 'coordinator', priced_subtotal_credits: '0.2',
+      priced_subtotal_usd: '0.12', displayed_credits: '0.2', displayed_usd: '0.12',
+      execution: execution({ models: ['gpt-6-sol'], configured_model: 'gpt-6-luna' }) }),
+    creditRow('ledger-only', 'Ledger-only contributor', { kind: 'other', priced_subtotal_credits: '0.05',
+      priced_subtotal_usd: '0.005', displayed_credits: '0.05', displayed_usd: '0.005',
+      execution: execution({ models: ['gpt-6-luna', 'gpt-6-sol'], reasoning_efforts: ['high', 'medium'],
+        model_source: 'mixed', reasoning_source: 'mixed' }) })
+  ];
+  return { unit: 'credits', basis: 'codex-standard-credit-equivalent', status: 'complete',
+    priced_subtotal_credits: '0.350001', reasons: [], coverage: { observed_responses: 3, priced_responses: 3 },
+    workers: [{ worker_id: 'qa-one', status: 'complete', priced_subtotal_credits: '0.1', reasons: [], coverage: {} }],
+    quote: { source_url: 'https://learn.chatgpt.com/docs/pricing.md',
+      fetched_at: timestamp, pinned_at: nextTimestamp, source_sha256: 'b'.repeat(64), stale: false },
+    reconciliation: { precision: 6, precision_usd: 6, displayed_total_credits: '0.350001', displayed_total_usd: '0.145833',
+      displayed_rounding_credits: '0.000001', displayed_rounding_usd: '0.000833', rows,
+      unknown_credit_contributors: 0, unknown_usd_contributors: 0 }, ...overrides };
+}
+
+test('credits are primary, API dollars stay secondary, and worker desks use server aggregates', async () => {
   const html = fs.readFileSync(path.join(__dirname,
     '../.agents/skills/dev-team/assets/workplace/index.html'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname,
     '../.agents/skills/dev-team/assets/workplace/workplace.css'), 'utf8');
   assert.ok(html.indexOf('id="run-cost"') < html.indexOf('id="run-timing"'));
   assert.ok(html.indexOf('id="run-cost"') < html.indexOf('id="run-tokens"'));
-  assert.match(html, /Standard API-equivalent USD <strong>ESTIMATE/);
-  assert.match(html, /not your subscription charge/);
+  assert.match(html, /Estimated credits · Standard rates <strong>ESTIMATE/);
+  assert.match(html, /not an actual account debit/);
+  assert.match(html, /Secondary · Standard API-equivalent USD estimate/);
   assert.match(html, /Cached input is reused context, already included in input tokens/);
   assert.match(css, /\.cost-total[^}]*font-size: 30px/);
   const viewer = createViewer();
@@ -775,6 +809,95 @@ test('dollars are primary, cached context is explained, and each actual worker u
     assert.equal(part(desk, 'worker-cost').hidden, true);
     assert.equal(part(desk, 'worker-cost').textContent, '');
   });
+});
+
+test('reconciliation includes hidden coordinator and ledger contributors, metadata evidence, and signed precision adjustment', async () => {
+  const viewer = createViewer();
+  const credits = creditUsage();
+  await viewer.poll(state([worker('qa-one', { state: 'idle', idle_reason: 'finished', activity: null,
+    lease_remaining_ms: 0 })], { credit_usage: credits,
+    cost_usage: costUsage({ priced_subtotal_usd: '0.145833', workers: [
+      { worker_id: 'qa-one', ...costEntry({ priced_subtotal_usd: '0.02' }) },
+      { worker_id: 'main-chat', ...costEntry({ priced_subtotal_usd: '0.12' }) }
+    ] }) }));
+  assert.equal(viewer.get('credit-total').textContent, '0.350001');
+  assert.equal(viewer.get('credit-provenance').children[0].href, 'https://learn.chatgpt.com/docs/pricing.md');
+  assert.equal(viewer.get('cost-total').textContent, '$0.145833');
+  assert.equal(viewer.get('credit-rows').children.length, 4);
+  const labels = viewer.get('credit-rows').children.map(row => row.children[0].textContent);
+  assert.deepEqual(labels, ['qa-one', 'Coordinator · main chat', 'Ledger-only contributor', 'Rounding adjustment']);
+  const coordinator = viewer.get('credit-rows').children[1];
+  assert.equal(coordinator.children[1].textContent, 'gpt-6-sol · observed', 'actual Sol stays distinct from configured Luna');
+  assert.match(coordinator.children[2].textContent, /high · observed/);
+  assert.equal(viewer.get('credit-rows').children[2].children[1].textContent,
+    'Mixed · gpt-6-luna, gpt-6-sol');
+  assert.equal(viewer.get('credit-rows').children[3].children[3].textContent, '0.000001');
+  assert.equal(viewer.get('credit-rows').children[3].children[4].textContent, '0.000833');
+  assert.match(part(viewer.desk('qa-one'), 'worker-execution').textContent, /Configured · gpt-6-luna/);
+  assert.equal(part(viewer.desk('qa-one'), 'worker-credits').textContent, '−0.1 est. credits');
+  assert.equal(part(viewer.desk('qa-one'), 'worker-cost').textContent, '−$0.02 est.');
+  assert.equal(viewer.desks.length, expectedRoleNames.length);
+  viewer.desks.forEach(assertAsleep);
+});
+
+test('unknown credit contributors remain unknown and credit and USD coverage are independent', async () => {
+  const viewer = createViewer();
+  const unknown = creditRow('unresolved', 'Unresolved contributor', { kind: 'other', credit_status: 'partial',
+    usd_status: 'unavailable', priced_subtotal_credits: null, priced_subtotal_usd: null,
+    displayed_credits: null, displayed_usd: null, total_tokens: null,
+    execution: execution({ models: [], reasoning_efforts: [], model_source: 'unavailable',
+      reasoning_source: 'unavailable', reasons: ['No execution metadata'] }) });
+  const knownPartial = creditRow('partial-one', 'Partially priced contributor', { credit_status: 'partial',
+    usd_status: 'partial', priced_subtotal_credits: '0.003', priced_subtotal_usd: '0.0005',
+    displayed_credits: '0.003', displayed_usd: '0.0005' });
+  const knownWithUnknownWork = execution({ models: ['gpt-6-luna'], reasoning_efforts: ['high'],
+    reasons: ['Model unknown for some recorded work'] });
+  const baseReconciliation = creditUsage().reconciliation;
+  baseReconciliation.rows[0].execution = knownWithUnknownWork;
+  const credits = creditUsage({ status: 'partial', priced_subtotal_credits: '0.353001',
+    reconciliation: { ...baseReconciliation, displayed_total_credits: '0.353001',
+      rows: [...baseReconciliation.rows, knownPartial, unknown],
+      unknown_credit_contributors: 1, unknown_usd_contributors: 1 } });
+  const partialUSD = costUsage({ status: 'partial', priced_subtotal_usd: '0.145833', workers: [
+    { worker_id: 'qa-one', ...costEntry({ priced_subtotal_usd: '0.02' }) },
+    { worker_id: 'main-chat', ...costEntry({ priced_subtotal_usd: '0.12' }) }
+  ] });
+  await viewer.poll(state([worker('qa-one', { execution: knownWithUnknownWork })], { credit_usage: credits, cost_usage: partialUSD }));
+  assert.equal(viewer.get('credit-total').textContent, '0.353001');
+  assert.match(viewer.get('credit-coverage').textContent, /1 contributor\(s\) unresolved/);
+  assert.match(viewer.get('cost-coverage').textContent, /^Partial · displayed USD subtotal/);
+  assert.equal(viewer.get('credit-rows').children[3].children[3].textContent, '0.003 · partial subtotal');
+  assert.equal(viewer.get('credit-rows').children[3].children[4].textContent, '0.0005 · partial subtotal');
+  assert.match(viewer.get('credit-rows').children[4].children[3].textContent, /Unknown/);
+  assert.match(viewer.get('credit-rows').children[4].children[4].textContent, /Unknown/);
+  assert.match(viewer.get('credit-rows').children[0].children[1].textContent, /partial evidence/);
+  assert.match(part(viewer.desk('qa-one'), 'worker-execution').textContent, /partial evidence/);
+  assert.doesNotMatch(viewer.get('credit-rows').textContent, /NaN|undefined/);
+});
+
+test('confirmed credits survive invalid updates and disconnection, then clear on run selection', async () => {
+  const viewer = createViewer();
+  const confirmed = creditUsage();
+  await viewer.poll(state([worker('qa-one')], { credit_usage: confirmed, cost_usage: costUsage() }));
+  const invalid = creditUsage({ reconciliation: { ...creditUsage().reconciliation,
+    displayed_total_credits: '-0.1' } });
+  await viewer.poll(state([worker('qa-one', { activity: 'Still active' })], { credit_usage: invalid,
+    cost_usage: costUsage({ priced_subtotal_usd: '9.99' }) }));
+  assert.equal(viewer.get('credit-total').textContent, '0.350001');
+  assert.match(viewer.get('credit-note').textContent, /invalid update/);
+  assert.equal(part(viewer.desk('qa-one'), 'worker-credits').textContent, '−0.1 est. credits · stale');
+  viewer.goOffline();
+  assert.equal(viewer.get('credit-total').textContent, '0.350001');
+  assert.match(viewer.get('credit-note').textContent, /disconnected/);
+  viewer.get('run-select').value = 'run-two';
+  viewer.get('run-select').dispatch('change');
+  assert.equal(viewer.get('run-credits').hidden, true);
+  assert.equal(viewer.get('credit-total').textContent, 'Unavailable');
+  const second = state([worker('qa-one')], { run: timedRun({ id: 'run-two', status: 'finished' }),
+    credit_usage: creditUsage({ reconciliation: { ...creditUsage().reconciliation, displayed_total_credits: '7.89' } }),
+    cost_usage: costUsage({ priced_subtotal_usd: '1.23' }) });
+  await viewer.poll(second);
+  assert.equal(viewer.get('credit-total').textContent, '7.89');
 });
 
 test('partial dollars are a priced subtotal, unknown workers never get fake zero dollars, and tiny costs remain positive', async () => {

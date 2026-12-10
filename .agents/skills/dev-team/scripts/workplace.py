@@ -3,7 +3,7 @@
 import argparse
 from contextlib import closing
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, localcontext
 import hashlib
 import importlib.util
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,6 +15,7 @@ import sqlite3
 import sys
 import threading
 import time
+import tomllib
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import urlopen
 import uuid
@@ -38,10 +39,14 @@ ASSETS = Path(__file__).resolve().parents[1] / "assets" / "workplace"
 TOKEN_SCRIPT = Path(__file__).with_name("token_usage.py")
 PRICING_SCRIPT = Path(__file__).with_name("model_pricing.py")
 PRICING_DATA = ASSETS.parent / "model-pricing.json"
+CREDIT_SCRIPT = Path(__file__).with_name("model_credits.py")
+CREDIT_DATA = ASSETS.parent / "model-credits.json"
 BACKEND_REVISION = hashlib.sha256(b"\0".join(path.read_bytes() for path in
-    (Path(__file__), TOKEN_SCRIPT, PRICING_SCRIPT, PRICING_DATA))).hexdigest()
+    (Path(__file__), TOKEN_SCRIPT, PRICING_SCRIPT, PRICING_DATA, CREDIT_SCRIPT, CREDIT_DATA)
+    if path.exists())).hexdigest()
 _TOKEN_MODULE = None
 _PRICING_MODULE = None
+_CREDIT_MODULE = None
 _TOKEN_LOCK = threading.Lock()
 
 
@@ -188,6 +193,200 @@ def cost_summary(project, run_id, usage, include_evidence=False):
                 "workers": [], "quote": None}
 
 
+def credit_module():
+    global _CREDIT_MODULE
+    with _TOKEN_LOCK:
+        if _CREDIT_MODULE is None:
+            spec = importlib.util.spec_from_file_location("_dev_team_credits_" + BACKEND_REVISION, CREDIT_SCRIPT)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = module
+            spec.loader.exec_module(module)
+            _CREDIT_MODULE = module
+    return _CREDIT_MODULE
+
+
+def current_credit_quote():
+    credits = credit_module()
+    directory = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser().resolve() / "dev-team/pricing"
+    if os.environ.get("DEV_TEAM_PRICING_OFFLINE") == "1":
+        catalog = credits._read_catalog(directory / "model-credits.json") or credits._read_catalog(CREDIT_DATA)
+        return {"catalog": catalog, "source_url": credits.SOURCE_URL,
+                "fetched_at": catalog["fetched_at"] if catalog else None,
+                "source_sha256": catalog["source_sha256"] if catalog else None,
+                "stale": True, "refresh_error": "Offline pricing mode; rates were not refreshed"}
+    return credits.refresh_catalog(directory, datetime.now(timezone.utc).isoformat())
+
+
+def read_credit_quote(project, run_id):
+    with closing(open_store(project)) as database:
+        row = database.execute("SELECT quote FROM credit_quotes WHERE run_id=?", (run_id,)).fetchone()
+    if row is None:
+        return None
+    quote = json.loads(row["quote"])
+    if quote.get("fetched_at"):
+        day = datetime.fromisoformat(quote["fetched_at"].replace("Z", "+00:00")).date()
+        quote["stale"] = bool(quote.get("stale") or day != datetime.now(timezone.utc).date())
+    return quote
+
+
+def pin_credit_quotes(project, run_id=None):
+    with closing(open_store(project)) as database:
+        missing = [row[0] for row in database.execute(
+            "SELECT id FROM runs WHERE id NOT IN (SELECT run_id FROM credit_quotes)")
+            if run_id is None or row[0] == run_id]
+    if not missing:
+        return
+    quote = current_credit_quote()
+    if not quote.get("catalog"):
+        return
+    quote["pinned_at"] = datetime.now(timezone.utc).isoformat()
+    with closing(open_store(project)) as database, database:
+        for identity in missing:
+            database.execute("INSERT OR IGNORE INTO credit_quotes VALUES (?,?)", (identity, json.dumps(quote)))
+
+
+def credit_summary(project, run_id, usage, include_evidence=False):
+    try:
+        quote = read_credit_quote(project, run_id)
+        if quote is None:
+            raise ValueError("A validated credit rate snapshot has not been pinned yet")
+        rows = token_module().response_rows(project, run_id)
+        result = credit_module().estimate_run(rows, usage, quote)
+        if include_evidence:
+            result["rate_evidence"] = credit_rate_evidence(rows, quote)
+        return result
+    except (OSError, ValueError, RuntimeError, AttributeError, sqlite3.Error) as error:
+        return {"unit": "credits", "basis": "codex-standard-credit-equivalent", "status": "unavailable",
+                "priced_subtotal_credits": None, "workers": [], "quote": None, "coverage": {},
+                "reasons": ["Credit evidence is unavailable: " + str(error)]}
+
+
+def credit_rate_evidence(rows, quote):
+    groups = {}
+    unresolved = 0
+    for row in rows:
+        if not row.get("response_id"):
+            unresolved += 1
+            continue
+        estimate = credit_module().estimate_response(row, quote["catalog"])
+        rates = {name: value["rate_per_million"] for name, value in estimate["categories"].items()}
+        key = json.dumps([row.get("worker_id"), estimate.get("model"), rates], sort_keys=True)
+        if key not in groups:
+            groups[key] = {"worker_id": row.get("worker_id"), "model": estimate.get("model"),
+                "rates_per_million": rates, "response_count": 0, "reasons": [],
+                "categories": {name: {"known_tokens": 0, "known_token_responses": 0,
+                    "unknown_token_responses": 0, "priced_responses": 0, "_amounts": []} for name in rates}}
+        group = groups[key]
+        group["response_count"] += 1
+        group["reasons"] = list(dict.fromkeys(group["reasons"] + estimate["reasons"]))
+        for name, value in estimate["categories"].items():
+            category = group["categories"][name]
+            if value["tokens"] is None:
+                category["unknown_token_responses"] += 1
+            else:
+                category["known_tokens"] += value["tokens"]
+                category["known_token_responses"] += 1
+            if value["credits"] is not None:
+                category["_amounts"].append(Decimal(value["credits"]))
+                category["priced_responses"] += 1
+    for group in groups.values():
+        amounts = []
+        for category in group["categories"].values():
+            values = category.pop("_amounts")
+            category["priced_subtotal_credits"] = format(credit_module()._sum(values), "f") if values else None
+            if not category["known_token_responses"]:
+                category["known_tokens"] = None
+            amounts.extend(values)
+        group["priced_subtotal_credits"] = format(credit_module()._sum(amounts), "f") if amounts else None
+    return {"unit_tokens": 1000000, "basis": "codex-standard-credit-equivalent",
+            "groups": list(groups.values()), "unresolved_sources": unresolved}
+
+
+def worker_execution(project, role, contributors):
+    models = sorted({model for item in contributors for model in item.get("models", []) if isinstance(model, str)})
+    models = sorted(set(models) | {entry["model"] for item in contributors for entry in item.get("execution_contexts", [])
+                                  if isinstance(entry.get("model"), str)})
+    efforts = sorted({effort for item in contributors for effort in item.get("reasoning_efforts", []) if isinstance(effort, str)})
+    configured = {}
+    if role in ROLES:
+        codex_home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser()
+        try:
+            installation = json.loads((Path(__file__).resolve().parents[1] / "installation.json").read_text(encoding="utf-8"))
+            if "CODEX_HOME" not in os.environ and isinstance(installation.get("codex_home"), str):
+                codex_home = Path(installation["codex_home"]).expanduser()
+        except (OSError, ValueError, TypeError):
+            pass
+        candidates = [project / ".codex/agents" / (role + ".toml"), codex_home / "agents" / (role + ".toml")]
+        for path in candidates:
+            try:
+                configured = tomllib.loads(path.read_text(encoding="utf-8"))
+                break
+            except (OSError, ValueError):
+                continue
+    configured_model = configured.get("model")
+    configured_effort = configured.get("model_reasoning_effort")
+    reasons = list(dict.fromkeys(reason for item in contributors for reason in item.get("metadata_reasons", [])))
+    if any(not item.get("reasoning_efforts") for item in contributors):
+        reasons.append("Selected reasoning level is unknown for some recorded work")
+    if any(not item.get("models") for item in contributors):
+        reasons.append("Observed model is unknown for some recorded work")
+    return {"models": models or ([configured_model] if configured_model else []),
+            "reasoning_efforts": efforts or ([configured_effort] if configured_effort else []),
+            "model_source": "observed" if models else "configured" if configured_model else "unavailable",
+            "reasoning_source": "observed" if efforts else "configured" if configured_effort else "unavailable",
+            "configured_model": configured_model, "configured_reasoning_effort": configured_effort,
+            "reasons": reasons}
+
+
+def display_amount(value):
+    if value is None:
+        return None
+    amount = Decimal(value)
+    with localcontext() as context:
+        context.prec = max(50, len(amount.as_tuple().digits) + abs(amount.adjusted()) + 12)
+        quantum = Decimal("0.000001") if abs(amount) >= Decimal("0.000001") or not amount else Decimal(1).scaleb(amount.adjusted() - 2)
+        result = format(amount.quantize(quantum), "f")
+    return result.rstrip("0").rstrip(".") if "." in result else result
+
+
+def reconcile_consumption(project, usage, costs, credits, workers):
+    contributors = {}
+    for item in (usage or {}).get("contributors", []):
+        contributors.setdefault(item["worker_id"], []).append(item)
+    desks = {worker["worker_id"]: worker for worker in workers}
+    for worker in workers:
+        worker["execution"] = worker_execution(project, worker["role"], contributors.get(worker["worker_id"], []))
+    credit_workers = {item["worker_id"]: item for item in credits.get("workers", [])}
+    cost_workers = {item["worker_id"]: item for item in costs.get("workers", [])}
+    identities = sorted(set(contributors) | set(credit_workers) | set(cost_workers))
+    rows = []
+    for identity in identities:
+        desk = desks.get(identity)
+        entries = contributors.get(identity, [])
+        known_tokens = [item["totals"]["total_tokens"] for item in entries
+                        if item.get("totals") and item["totals"].get("total_tokens") is not None]
+        credit, cost = credit_workers.get(identity, {}), cost_workers.get(identity, {})
+        rows.append({"worker_id": identity, "label": desk["display_name"] if desk else "Coordinator" if identity == "coordinator" else identity,
+            "kind": "agent" if desk else "coordinator" if identity == "coordinator" else "other",
+            "credit_status": credit.get("status", "unavailable"), "usd_status": cost.get("status", "unavailable"),
+            "priced_subtotal_credits": credit.get("priced_subtotal_credits"), "priced_subtotal_usd": cost.get("priced_subtotal_usd"),
+            "displayed_credits": display_amount(credit.get("priced_subtotal_credits")),
+            "displayed_usd": display_amount(cost.get("priced_subtotal_usd")),
+            "total_tokens": sum(known_tokens) if known_tokens else None,
+            "execution": desk["execution"] if desk else worker_execution(project, None, entries)})
+    reconciliation = {"precision": 6, "precision_usd": 6, "rows": rows,
+        "unknown_credit_contributors": sum(row["credit_status"] != "complete" for row in rows),
+        "unknown_usd_contributors": sum(row["usd_status"] != "complete" for row in rows)}
+    for unit, source in (("credits", credits), ("usd", costs)):
+        total = display_amount(source.get("priced_subtotal_" + unit))
+        reconciliation["displayed_total_" + unit] = total
+        with localcontext() as context:
+            context.prec = 100
+            known = sum((Decimal(row["displayed_" + unit]) for row in rows if row["displayed_" + unit] is not None), Decimal(0))
+            reconciliation["displayed_rounding_" + unit] = format(Decimal(total) - known, "f") if total is not None else "0"
+    credits["reconciliation"] = reconciliation
+
+
 def usage_summary(project, run_id, workers):
     try:
         return token_module().summary(project, run_id, expected_worker_ids=workers)
@@ -226,6 +425,9 @@ CREATE TABLE IF NOT EXISTS viewer (
     url TEXT NOT NULL, instance_id TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS cost_quotes (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id), quote TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS credit_quotes (
     run_id TEXT PRIMARY KEY REFERENCES runs(id), quote TEXT NOT NULL
 );
 """
@@ -463,10 +665,14 @@ def snapshot(project, run_id=None, now=None):
                             "lease_remaining_ms": int(remaining * 1000) if working else 0,
                             "work_seconds": totals[row["worker_id"]]})
     tokens = usage_summary(project, selected["id"], ["coordinator"] + [row["worker_id"] for row in assignments]) if selected else None
+    costs = cost_summary(project, selected["id"], tokens) if selected else None
+    credits = credit_summary(project, selected["id"], tokens) if selected else None
+    if selected:
+        reconcile_consumption(project, tokens, costs, credits, workers)
     return {"schema_version": 1, "project_id": hashlib.sha256(str(project).encode()).hexdigest()[:16],
             "project_name": project.name, "server_time": iso(now), "lease_seconds": LEASE_SECONDS,
             "run": selected, "runs": runs, "workers": workers,
-            "token_usage": tokens, "cost_usage": cost_summary(project, selected["id"], tokens) if selected else None}
+            "token_usage": tokens, "cost_usage": costs, "credit_usage": credits}
 
 
 class WorkplaceServer(ThreadingHTTPServer):
@@ -490,6 +696,7 @@ class WorkplaceServer(ThreadingHTTPServer):
                         return  # A replacement owns collection; the old HTTP viewer may remain open.
                     token_module().collect(self.project)
                     pin_cost_quotes(self.project)
+                    pin_credit_quotes(self.project)
                     previous_error = None
                 except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
                     message = f"Token collection unavailable: {type(error).__name__}"
@@ -703,6 +910,7 @@ def main():
                            "Caller usage binding deliberately skipped for a mixed-task turn" if args.no_usage_bind else None)
             try:
                 pin_cost_quotes(project, result["run_id"])
+                pin_credit_quotes(project, result["run_id"])
             except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
                 print(f"Cost estimate remains unavailable: {type(error).__name__}", file=sys.stderr)
         elif args.command == "run-end":
@@ -722,6 +930,7 @@ def main():
             elif args.command == "usage-sync":
                 result = tokens.collect(project)
                 pin_cost_quotes(project, args.run)
+                pin_credit_quotes(project, args.run)
                 if args.run:
                     result = usage_summary(project, args.run, expected_token_workers(project, args.run))
             elif args.command == "usage-checkpoint":
@@ -731,6 +940,8 @@ def main():
             elif args.review_packet:
                 result = tokens.review_packet(project, args.run, expected_worker_ids=expected_token_workers(project, args.run))
                 result["cost_usage"] = cost_summary(project, args.run, result["usage"], include_evidence=True)
+                result["credit_usage"] = credit_summary(project, args.run, result["usage"], include_evidence=True)
+                reconcile_consumption(project, result["usage"], result["cost_usage"], result["credit_usage"], snapshot(project, args.run)["workers"])
             else:
                 result = usage_summary(project, args.run, expected_token_workers(project, args.run))
         else:

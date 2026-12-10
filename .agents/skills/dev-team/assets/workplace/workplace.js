@@ -30,6 +30,14 @@
   const costDetails = document.getElementById('cost-details');
   const costReasons = document.getElementById('cost-reasons');
   const costProvenance = document.getElementById('cost-provenance');
+  const runCredits = document.getElementById('run-credits');
+  const creditTotal = document.getElementById('credit-total');
+  const creditCoverage = document.getElementById('credit-coverage');
+  const creditNote = document.getElementById('credit-note');
+  const creditRows = document.getElementById('credit-rows');
+  const creditReasons = document.getElementById('credit-reasons');
+  const creditProvenance = document.getElementById('credit-provenance');
+  const creditDetails = document.getElementById('credit-details');
   const runTokens = document.getElementById('run-tokens');
   const tokenTotal = document.getElementById('token-total');
   const tokenInput = document.getElementById('token-input');
@@ -52,6 +60,8 @@
   let tokenInvalid = false;
   let costSnapshot = null;
   let costInvalid = false;
+  let creditSnapshot = null;
+  let creditInvalid = false;
   let receivedAt = 0;
   let connected = false;
   let hasAttempted = false;
@@ -89,8 +99,10 @@
     const reported = element('div', 'report-time');
     const tokens = element('div', 'worker-tokens');
     const cost = element('div', 'worker-cost');
-    station.append(bubbleSpace, actor, role, name, cost, status, workTime, tokens, reported);
-    return { station, bubble, copy, role, name, status, workTime, tokens, cost, reported, reportedValue: undefined };
+    const credits = element('div', 'worker-credits');
+    const execution = element('div', 'worker-execution');
+    station.append(bubbleSpace, actor, role, name, execution, credits, cost, status, workTime, tokens, reported);
+    return { station, bubble, copy, role, name, status, workTime, tokens, cost, credits, execution, reported, reportedValue: undefined };
   }
 
   function fallback(role) {
@@ -122,6 +134,7 @@
   }
 
   function render() {
+    renderCredits();
     renderCost();
     renderTiming();
     renderTokens();
@@ -168,6 +181,8 @@
       view.workTime.textContent = 'Agent time: ' + formatDuration(worker.work_seconds);
       renderWorkerTokens(view.tokens, worker.worker_id);
       renderWorkerCost(view.cost, worker.worker_id);
+      renderWorkerCredits(view.credits, worker.worker_id);
+      renderExecution(view.execution, worker.execution || executionFor(worker.worker_id));
     });
     for (const [key, view] of stations) {
       if (!present.has(key)) { view.station.remove(); stations.delete(key); }
@@ -233,6 +248,182 @@
     return Array.isArray(reasons) && reasons.every(reason => typeof reason === 'string');
   }
 
+  function validDecimalText(value) {
+    return value === null || (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value));
+  }
+  function validSignedDecimalText(value) {
+    return typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value);
+  }
+  function validExecution(execution) {
+    return execution === undefined || (execution && Array.isArray(execution.models) &&
+      execution.models.every(value => typeof value === 'string') &&
+      Array.isArray(execution.reasoning_efforts) && execution.reasoning_efforts.every(value => typeof value === 'string') &&
+      ['observed', 'configured', 'unknown', 'unavailable', 'mixed'].includes(execution.model_source) &&
+      ['observed', 'configured', 'unknown', 'unavailable', 'mixed'].includes(execution.reasoning_source) &&
+      (execution.configured_model === null || typeof execution.configured_model === 'string') &&
+      (execution.configured_reasoning_effort === null || typeof execution.configured_reasoning_effort === 'string') &&
+      validReasons(execution.reasons));
+  }
+  function validCreditEntry(entry) {
+    return entry && tokenStatuses.includes(entry.status) && validDecimalText(entry.priced_subtotal_credits) &&
+      validReasons(entry.reasons) && entry.coverage && typeof entry.coverage === 'object' &&
+      (entry.status !== 'complete' || entry.priced_subtotal_credits !== null) &&
+      (entry.status !== 'unavailable' || entry.priced_subtotal_credits === null);
+  }
+  function validateCredits(usage) {
+    if (usage === undefined) return null;
+    if (!usage || usage.unit !== 'credits' || usage.basis !== 'codex-standard-credit-equivalent' ||
+        !tokenStatuses.includes(usage.status) || !validDecimalText(usage.priced_subtotal_credits) ||
+        !validReasons(usage.reasons) || !usage.coverage || !Array.isArray(usage.workers)) {
+      throw new Error('Invalid credit usage');
+    }
+    const quote = usage.quote;
+    if (quote !== null && (!safePriceURL(quote.source_url) || !validTimestamp(quote.fetched_at) ||
+        typeof quote.stale !== 'boolean' || (quote.pinned_at !== null && !validTimestamp(quote.pinned_at)) ||
+        !/^[a-f0-9]{64}$/i.test(quote.source_sha256))) throw new Error('Invalid credit quote');
+    for (const worker of usage.workers) {
+      if (!validCreditEntry(worker) || typeof worker.worker_id !== 'string' || !worker.worker_id) {
+        throw new Error('Invalid worker credit');
+      }
+    }
+    const reconciliation = usage.reconciliation;
+    if (reconciliation !== undefined) {
+      if (!reconciliation || !Number.isSafeInteger(reconciliation.precision) ||
+          !Number.isSafeInteger(reconciliation.precision_usd) ||
+          !validDecimalText(reconciliation.displayed_total_credits) ||
+          !validDecimalText(reconciliation.displayed_total_usd) ||
+          !validSignedDecimalText(reconciliation.displayed_rounding_credits) ||
+          !validSignedDecimalText(reconciliation.displayed_rounding_usd) || !Array.isArray(reconciliation.rows) ||
+          !validCounter(reconciliation.unknown_credit_contributors) || !validCounter(reconciliation.unknown_usd_contributors)) {
+        throw new Error('Invalid credit reconciliation');
+      }
+      const ids = new Set();
+      for (const row of reconciliation.rows) {
+        if (!row || !(row.worker_id === null || typeof row.worker_id === 'string') ||
+            !['agent', 'coordinator', 'other'].includes(row.kind) || typeof row.label !== 'string' ||
+            !tokenStatuses.includes(row.credit_status) || !tokenStatuses.includes(row.usd_status) ||
+            !validDecimalText(row.priced_subtotal_credits) || !validDecimalText(row.priced_subtotal_usd) ||
+            !validDecimalText(row.displayed_credits) || !validDecimalText(row.displayed_usd) ||
+            !(row.total_tokens === null || validCounter(row.total_tokens)) || !validExecution(row.execution)) {
+          throw new Error('Invalid reconciled contributor');
+        }
+        const key = row.worker_id === null ? 'row:' + row.label : 'worker:' + row.worker_id;
+        if (ids.has(key)) throw new Error('Duplicate reconciled contributor');
+        ids.add(key);
+      }
+    }
+    return usage;
+  }
+  function executionLabel(execution, field) {
+    if (!execution) return 'Unknown';
+    const models = field === 'model' ? execution.models : execution.reasoning_efforts;
+    const source = field === 'model' ? execution.model_source : execution.reasoning_source;
+    const configured = field === 'model' ? execution.configured_model : execution.configured_reasoning_effort;
+    let label;
+    if (source === 'unavailable' || source === 'unknown') label = 'Unknown';
+    else if (source === 'configured') label = 'Configured · ' + (configured || models.join(', ') || 'Unknown');
+    else if (source === 'mixed') label = 'Mixed · ' + (models.join(', ') || configured || 'Unknown');
+    else label = models.length ? (models.length > 1 ? 'Mixed · ' : '') + models.join(', ') + ' · observed' : 'Unknown';
+    return execution.reasons.some(reason => /unknown|unresolved|incomplete|unavailable|missing/i.test(reason)) ?
+      label + ' · partial evidence' : label;
+  }
+  function executionFor(workerId) {
+    if (!creditSnapshot || !creditSnapshot.reconciliation || workerId === null) return null;
+    const row = creditSnapshot.reconciliation.rows.find(value => value.worker_id === workerId);
+    return row && row.execution;
+  }
+  function formatCreditStatus(status, displayed, subtotal) {
+    if (displayed !== null) return status === 'complete' ? displayed : displayed + ' · ' + status + ' subtotal';
+    if (subtotal !== null && status !== 'unavailable') return subtotal + ' · ' + status + ' subtotal';
+    return status === 'pending' ? 'Pending' : 'Unknown';
+  }
+  function renderExecution(node, execution) {
+    node.textContent = '';
+    node.hidden = !execution && !creditSnapshot;
+    if (node.hidden) return;
+    const model = executionLabel(execution, 'model');
+    const reasoning = executionLabel(execution, 'reasoning');
+    node.textContent = 'Model: ' + model + ' · Reasoning: ' + reasoning;
+    if (execution && execution.reasons.length) node.title = execution.reasons.join(' · ');
+  }
+  function renderWorkerCredits(node, workerId) {
+    node.hidden = workerId === null;
+    node.textContent = '';
+    if (workerId === null || !creditSnapshot) return;
+    const reconciliation = creditSnapshot.reconciliation;
+    const row = reconciliation && reconciliation.rows.find(value => value.worker_id === workerId);
+    const entry = creditSnapshot.workers.find(value => value.worker_id === workerId);
+    if (row) {
+      const value = formatCreditStatus(row.credit_status, row.displayed_credits, row.priced_subtotal_credits);
+      node.textContent = value === 'Unknown' || value === 'Pending' ? value + ' · credits' : '−' + value + ' est. credits';
+      if (row.credit_status !== 'complete') node.textContent += ' · ' + row.credit_status;
+    } else if (entry && entry.priced_subtotal_credits !== null) {
+      node.textContent = '−' + entry.priced_subtotal_credits + ' est. credits · ' + entry.status + ' subtotal';
+    } else node.textContent = entry && entry.status === 'pending' ? 'Pending · credits' : 'Unknown · credits';
+    if (creditIsStale()) node.textContent += ' · stale';
+  }
+  function creditIsStale() {
+    return !connected || creditInvalid || Boolean(creditSnapshot && creditSnapshot.quote && creditSnapshot.quote.stale);
+  }
+  function renderCredits() {
+    const run = snapshot && snapshot.run;
+    const usage = creditSnapshot;
+    runCredits.hidden = !run;
+    runCredits.dataset.state = creditIsStale() ? 'stale' : 'current';
+    creditTotal.textContent = usage && usage.reconciliation ?
+      (usage.reconciliation.displayed_total_credits === null ? 'Unavailable' : usage.reconciliation.displayed_total_credits) :
+      usage ? (usage.priced_subtotal_credits === null ? 'Unavailable' : usage.priced_subtotal_credits) : 'Unavailable';
+    creditCoverage.textContent = !run ? '' : !usage ? 'Unavailable' :
+      (usage.status[0].toUpperCase() + usage.status.slice(1) + ' · priced subtotal' +
+      (usage.reconciliation && usage.reconciliation.unknown_credit_contributors ?
+        ' · ' + usage.reconciliation.unknown_credit_contributors + ' contributor(s) unresolved' : ''));
+    creditNote.textContent = !run ? '' :
+      (creditInvalid ? 'Last confirmed credit estimates · invalid update. ' : '') +
+      (!connected ? 'Last confirmed credit estimates · disconnected.' : '') +
+      (!creditInvalid && connected && usage && usage.quote && usage.quote.stale ? 'Stale rates · using the last validated pricing snapshot.' : '') +
+      (!creditInvalid && connected && usage && usage.status === 'partial' ? 'Some contributors are unresolved; see the table and pricing details.' : '') +
+      (!creditInvalid && connected && !usage ? 'Credit estimates are unavailable from this viewer. Restart it after updating.' : '');
+    creditReasons.textContent = usage ? usage.reasons.join(' · ') : '';
+    creditDetails.hidden = !run || !usage || (!usage.reasons.length && !usage.quote);
+    creditProvenance.replaceChildren();
+    creditRows.replaceChildren();
+    if (!run || !usage || !usage.reconciliation) return;
+    const reconciliation = usage.reconciliation;
+    for (const row of reconciliation.rows) {
+      const tr = element('tr');
+      const name = element('th', '', row.label);
+      name.setAttribute('scope', 'row');
+      const execution = row.execution;
+      const model = element('td', '', executionLabel(execution, 'model'));
+      const reasoning = element('td', '', executionLabel(execution, 'reasoning'));
+      const credits = element('td', '', formatCreditStatus(row.credit_status, row.displayed_credits, row.priced_subtotal_credits));
+      const usd = element('td', '', formatCreditStatus(row.usd_status, row.displayed_usd, row.priced_subtotal_usd));
+      tr.append(name, model, reasoning, credits, usd);
+      tr.dataset.kind = row.kind;
+      if (execution && execution.reasons.length) { model.title = execution.reasons.join(' · '); reasoning.title = model.title; }
+      creditRows.append(tr);
+    }
+    const adjustment = element('tr', 'rounding-adjustment');
+    const label = element('th', '', 'Rounding adjustment');
+    label.setAttribute('scope', 'row');
+    adjustment.append(label, element('td', '', '—'), element('td', '', '—'),
+      element('td', '', reconciliation.displayed_rounding_credits),
+      element('td', '', reconciliation.displayed_rounding_usd));
+    creditRows.append(adjustment);
+    const quote = usage.quote;
+    if (!quote) return;
+    const link = element('a', '', 'Official credit rates');
+    link.href = safePriceURL(quote.source_url);
+    link.rel = 'noopener noreferrer';
+    const time = element('time', '', timestampFormat.format(new Date(quote.fetched_at)));
+    time.dateTime = quote.fetched_at;
+    time.title = quote.fetched_at;
+    creditProvenance.append(link, document.createTextNode(' · Fetched '), time,
+      document.createTextNode(' · SHA256 ' + quote.source_sha256));
+    if (quote.pinned_at) creditProvenance.append(document.createTextNode(' · Pinned ' + quote.pinned_at));
+    if (quote.stale) creditProvenance.append(document.createTextNode(' · Stale rates'));
+  }
+
   // Amounts and worker aggregates are authoritative server results. No rates or model
   // selection live here, and dollar coverage never changes token/activity evidence.
   function validMoney(value) {
@@ -254,7 +445,8 @@
     try {
       const url = new URL(value);
       return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
-        ['developers.openai.com', 'openai.com', 'platform.openai.com'].includes(url.hostname) ? url.href : null;
+        (['developers.openai.com', 'openai.com', 'platform.openai.com'].includes(url.hostname) ||
+          (url.hostname === 'learn.chatgpt.com' && url.pathname === '/docs/pricing.md' && !url.search && !url.hash)) ? url.href : null;
     } catch (error) { return null; }
   }
   function validateCosts(usage) {
@@ -294,6 +486,12 @@
     return '$' + whole.replace(/^0+(?=\d)/, '').replace(/\B(?=(\d{3})+(?!\d))/g, ',') +
       '.' + (decimal ? decimal.padEnd(2, '0') : '00');
   }
+  function formatDisplayedMoney(value) {
+    if (value === null || value === undefined) return 'Unavailable';
+    const [whole, fraction = ''] = value.split('.');
+    return '$' + whole.replace(/^0+(?=\d)/, '').replace(/\B(?=(\d{3})+(?!\d))/g, ',') +
+      (fraction ? '.' + fraction : '');
+  }
   function costCoverageLabel(entry) {
     const coverage = entry.coverage;
     return { complete: 'Complete', partial: 'Partial · priced subtotal', pending: 'Pending · priced subtotal',
@@ -303,14 +501,22 @@
       (coverage.unresolved_sources ? ' · ' + coverage.unresolved_sources + ' additional ' +
         (coverage.unresolved_sources === 1 ? 'source unavailable' : 'sources unavailable') : '');
   }
-  function costIsStale() { return !connected || costInvalid || Boolean(costSnapshot && costSnapshot.quote && costSnapshot.quote.stale); }
+  function costIsStale() { return !connected || costInvalid ||
+    Boolean(creditSnapshot && creditSnapshot.reconciliation && creditInvalid) ||
+    Boolean(costSnapshot && costSnapshot.quote && costSnapshot.quote.stale); }
   function renderCost() {
     const run = snapshot && snapshot.run;
     const usage = costSnapshot;
     runCost.hidden = !run;
     runCost.dataset.state = costIsStale() ? 'stale' : 'current';
-    costTotal.textContent = formatMoney(usage && usage.priced_subtotal_usd);
-    costCoverage.textContent = run ? usage ? costCoverageLabel(usage) : 'Unavailable' : '';
+    const reconciliation = creditSnapshot && creditSnapshot.reconciliation;
+    costTotal.textContent = reconciliation ? formatDisplayedMoney(reconciliation.displayed_total_usd) :
+      formatMoney(usage && usage.priced_subtotal_usd);
+    costCoverage.textContent = !run ? '' : reconciliation ?
+      (((usage ? usage.status : creditSnapshot.status)[0].toUpperCase() +
+        (usage ? usage.status : creditSnapshot.status).slice(1)) + ' · displayed USD subtotal' +
+        (reconciliation.unknown_usd_contributors ? ' · ' + reconciliation.unknown_usd_contributors + ' contributor(s) unresolved' : '')) :
+      usage ? costCoverageLabel(usage) : 'Unavailable';
     costNote.textContent = '';
     costSource.replaceChildren();
     costReasons.textContent = usage ? usage.reasons.join(' · ') : '';
@@ -320,7 +526,8 @@
     const stale = costInvalid ? 'Last confirmed estimate · invalid cost update. ' :
       !connected ? 'Last confirmed estimate · disconnected. ' : '';
     costNote.textContent = stale + (!usage ?
-      'Dollar estimates are unavailable from this viewer. Restart the workplace viewer after updating.' :
+      reconciliation ? 'API USD values use the independent Standard API comparison in the contributor table.' :
+        'Dollar estimates are unavailable from this viewer. Restart the workplace viewer after updating.' :
       usage.quote && usage.quote.stale ? 'Stale rates · using the last validated pricing snapshot.' :
       usage.status === 'partial' ? 'Some usage or pricing is unavailable; see pricing details.' :
       usage.status === 'pending' ? 'Waiting for more priced usage.' :
@@ -351,6 +558,19 @@
     node.textContent = '';
     node.title = '';
     if (workerId === null) return;
+    const reconciled = creditSnapshot && creditSnapshot.reconciliation &&
+      creditSnapshot.reconciliation.rows.find(value => value.worker_id === workerId);
+    if (reconciled) {
+      const value = reconciled.displayed_usd;
+      node.textContent = value !== null ? '−' + formatDisplayedMoney(value) + ' est.' +
+        (reconciled.usd_status !== 'complete' ? ' · ' + reconciled.usd_status + ' subtotal' : '') :
+        reconciled.usd_status === 'pending' ? 'Pending · estimate unavailable' : 'Unavailable';
+      if (creditIsStale()) node.textContent += ' · stale';
+      node.title = 'Standard API-equivalent USD estimate; minus sign indicates spend, not a subscription charge. ' +
+        reconciled.usd_status + (reconciled.execution && reconciled.execution.reasons.length ?
+          ' · ' + reconciled.execution.reasons.join(' · ') : '');
+      return;
+    }
     const entry = costSnapshot && costSnapshot.workers.find(value => value.worker_id === workerId);
     const amount = entry && entry.priced_subtotal_usd;
     node.textContent = amount !== null && amount !== undefined ? '-' + formatMoney(amount) + ' est.' +
@@ -491,7 +711,7 @@
           !(worker.activity === null || typeof worker.activity === 'string') ||
           !validTimestamp(worker.started_at) || !validTimestamp(worker.updated_at) ||
           !validDuration(worker.work_seconds) ||
-          !Number.isFinite(worker.lease_remaining_ms)) throw new Error('Invalid worker state');
+          !Number.isFinite(worker.lease_remaining_ms) || !validExecution(worker.execution)) throw new Error('Invalid worker state');
       ids.add(worker.worker_id);
     }
     for (const run of data.runs) {
@@ -557,6 +777,12 @@
       } catch (error) {
         costInvalid = true;
       }
+      try {
+        creditSnapshot = data.run ? validateCredits(data.credit_usage) : null;
+        creditInvalid = false;
+      } catch (error) {
+        creditInvalid = true;
+      }
       snapshot = data;
       // Include request time conservatively rather than extending a lease by network latency.
       receivedAt = started;
@@ -586,7 +812,10 @@
     tokenInvalid = false;
     costSnapshot = null;
     costInvalid = false;
+    creditSnapshot = null;
+    creditInvalid = false;
     costDetails.open = false;
+    creditDetails.open = false;
     runTitle.textContent = 'Loading selected run…';
     render();
     if (pending) pending.controller.abort();
